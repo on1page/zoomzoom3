@@ -15,15 +15,12 @@
 //              presenti, con soglia minima di pubblicazione):
 //     - vista Italia  → REGIONI (confini ISTAT in GeoJSON locale: il tileset
 //       Countries per l'Italia non contiene le regioni);
-//     - zoom intermedio → PROVINCE: col tileset Countries (level 1 per IT,
-//       serve la chiave MapTiler) OPPURE, senza chiave, con i contorni
-//       caricati on demand dal geocoder (com'è già per i comuni);
-//     - zoom ravvicinato / città cercata → COMUNI del catalogo (contorni
-//       caricati on demand dal geocoder pubblico tramite il nostro proxy).
-//   IN ATTESA comuni e province con recensioni ancora sotto la soglia di
-//              pubblicazione: contorno tratteggiato, tinta neutra leggera
-//              e popup che spiega quante recensioni mancano ("2 di 3") —
-//              così è chiaro perché un'area non è ancora colorata.
+//     - zoom intermedio → PROVINCE (tileset Countries, level 1 per IT);
+//     - zoom ravvicinato / città cercata → COMUNI: la suddivisione di
+//       TUTTI i comuni d'Italia (confini ISTAT in GeoJSON locale, un file
+//       per regione in public/comuni/, caricato on demand per le regioni
+//       in vista); le città del catalogo con nomi diversi da ISTAT cadono
+//       sul contorno del geocoder pubblico tramite il nostro proxy.
 //   FILTRI     la colorazione può seguire i SINGOLI CRITERI di valutazione
 //              della categoria zone (Servizi, Trasporti, Sicurezza, Verde,
 //              Costi): i pulsanti "Criterio" sopra la mappa attivano uno o
@@ -42,43 +39,47 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { api, fmt1 } from "@/lib/client/api";
 import { useApp } from "@/lib/client/store";
 import { navigate } from "@/lib/client/router";
-import { normName, regionCanonical, tilerProvinceOf, provinceNormOf } from "@/lib/map-italy";
-import { critAggregate, criterionShortLabel, scoreBandColor, type CritMap } from "@/lib/map-criteria";
+import { comuneBaseName, comuneKey, comuniFileFor, normName, regionCanonical, tilerProvinceOf } from "@/lib/map-italy";
+import { critAggregate, criterionShortLabel, mapQualityColor, MAP_SCALE, scoreBandColor, type CritMap } from "@/lib/map-criteria";
 
-type AdminRow = { name: string; mean: number; n: number; criteria?: CritMap };
-type ZoneRow = {
+export type AdminRow = { name: string; mean: number; n: number; criteria?: CritMap };
+export type ZoneRow = {
   id: string; name: string; province: string | null; region: string | null;
   lat: number; lng: number; radiusM: number;
   aggregate: { mean: number; n: number; sufficient: boolean } | null;
   // reputazione del COMUNE: tutte le schede della zona (per il coropleto),
   // con gli aggregati per criterio (vengono dalle recensioni città)
   place: { mean: number; n: number; criteria?: CritMap } | null;
-  // recensioni totali della zona, pubbliche anche sotto soglia: alimenta il
-  // livello "in attesa" (comune tratteggiato finché la soglia non è raggiunta)
-  placeCount: number;
   // voti per criterio della SCHEDA CITTÀ: colorano pin e chip con i filtri
   crit?: CritMap;
+  // recensioni verificate del comune (soppresso sotto soglia, come place)
+  verifiedN: number;
   suppressed: boolean; entityId: string | null;
 };
-type MapData = {
+export type MapData = {
   demoMode: boolean;
   notice: string;
   zones: ZoneRow[];
   markers: Array<{
     id: string; name: string; lat: number; lng: number; zoneId: string | null;
     mean: number | null; n: number; isDemo: boolean;
+    verifiedN: number; kinds: string[]; subtitle: string | null;
   }>;
-  admin: { regions: AdminRow[]; provinces: AdminRow[]; provincesPending: Array<{ name: string; n: number }> };
+  admin: { regions: AdminRow[]; provinces: AdminRow[] };
   // criteri della categoria zone: alimentano i pulsanti di filtro "Criterio"
   criteriaList: Array<{ key: string; label: string }>;
   thresholds: { mapMinAggregate: number; minReviews: number };
 };
 
 // chiave e stile MapTiler (OMT minimale): senza chiave si usa OSM raster
-// (il colore per fascia scoreBandColor arriva da lib/map-criteria: unica
-// formula condivisa con la rotta e i test)
+// (il colore per fascia arriva da lib/map-criteria: unica formula condivisa
+// con la rotta e i test). L'URL dei tile raster è configurabile dalla
+// variabile d'ambiente NEXT_PUBLIC_MAP_TILE_URL (schema {z}/{x}/{y});
+// catena: variabile d'ambiente → stile vettoriale MapTiler → tile pubblici OSM.
+// L'attribuzione «© OpenStreetMap contributors» resta sempre visibile.
 const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPTILER_KEY || "";
 const MAPTILER_STYLE = process.env.NEXT_PUBLIC_MAPTILER_STYLE || "backdrop-light";
+const CUSTOM_TILE_URL = process.env.NEXT_PUBLIC_MAP_TILE_URL || "";
 const COUNTRIES_TILES = `https://api.maptiler.com/tiles/countries/tiles.json?key=${MAPTILER_KEY}`;
 const MAPTILER_STYLE_URL = `https://api.maptiler.com/maps/${MAPTILER_STYLE}/style.json?key=${MAPTILER_KEY}`;
 
@@ -97,9 +98,9 @@ const ITALY: MapLibreNS.LngLatBoundsLike = [[6.6, 35.3], [18.6, 47.1]];
 // soglie di zoom dei livelli amministrativi (il colore segue la reputazione)
 const Z_REGIONE_MAX = 6.5;   // fino a qui: coropleto delle regioni
 const Z_PROVINCIA_MIN = 5.9; // da qui: province del tileset Countries
-const Z_PROVINCIA_MAX = 9.6;
-const Z_COMUNE_FETCH = 8.8;  // da qui si chiedono i contorni dei comuni
-const Z_COMUNE_MIN = 8.4;    // il livello comunale è disegnato da qui
+const Z_PROVINCIA_MAX = 8.8; // da qui in poi lascia spazio ai comuni
+const Z_COMUNE_FETCH = 7.6;  // da qui si caricano i file comuni ISTAT
+const Z_COMUNE_MIN = 8.0;    // il livello comunale è disegnato da qui
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -120,14 +121,36 @@ function circlePolygon(lat: number, lng: number, radiusM: number, segments = 48)
 
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
-/** Ripiego senza chiave MapTiler: tile raster pubblici OpenStreetMap. */
+/** Estensione (bbox [ovest, sud, est, nord]) di una geometria GeoJSON:
+ * serve a capire quali file di comuni (per regione) scaricare in funzione
+ * della vista, senza interrogare la mappa. */
+function bboxOfGeom(g: GeoJSON.Geometry): [number, number, number, number] | null {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  const walk = (coords: unknown) => {
+    if (!Array.isArray(coords) || coords.length === 0) return;
+    if (typeof coords[0] === "number" && typeof coords[1] === "number") {
+      const lng = coords[0], lat = coords[1];
+      if (lng < w) w = lng;
+      if (lng > e) e = lng;
+      if (lat < s) s = lat;
+      if (lat > n) n = lat;
+      return;
+    }
+    for (const c of coords) walk(c);
+  };
+  walk((g as { coordinates?: unknown }).coordinates);
+  return w === Infinity ? null : [w, s, e, n];
+}
+
+/** Ripiego senza chiave MapTiler: tile raster pubblici OpenStreetMap (o un
+ *  provider configurato da NEXT_PUBLIC_MAP_TILE_URL). */
 function osmRasterStyle(): MapLibreNS.StyleSpecification {
   return {
     version: 8,
     sources: {
       osm: {
         type: "raster",
-        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tiles: [CUSTOM_TILE_URL || "https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
         tileSize: 256,
         maxzoom: 19,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
@@ -137,11 +160,64 @@ function osmRasterStyle(): MapLibreNS.StyleSpecification {
   };
 }
 
-export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobili" | "zone"; activeZone?: string }) {
+/** Filtri visivi dei punti immobile (pannello «Filtri» della mappa
+ *  ridisegnata): agiscono solo sui PUNTI e sull'elenco sincronizzato,
+ *  mai sugli aggregati di città e territorio. */
+export type MapPointFilters = {
+  minScore: number | null;   // punteggio minimo della scheda
+  minN: number | null;       // numero minimo di indagini
+  verifOnly: boolean;        // solo schede con almeno un'indagine verificata
+  kinds: string[];           // nature di esperienza selezionate (etichette dal DB)
+  tipos: string[];           // tipologie dichiarate selezionate (subtitle)
+};
+
+/** Comandi che la mappa espone al contenitore (variante explorer):
+ *  volo su una zona, vista Italia, localizzazione GPS. */
+export type MapViewportApi = {
+  focusZone: (zoneId: string, animate?: boolean) => void;
+  italyView: () => void;
+  locate: () => void;
+  flyTo: (lat: number, lng: number, zoom?: number) => void;
+};
+
+export function MapViewport({
+  mode = "immobili",
+  activeZone,
+  variant = "embed",
+  indicator = null,
+  onIndicatorChange,
+  filters,
+  onZonePick,
+  apiRef,
+  data: fetchedData,
+}: {
+  mode?: "immobili" | "zone";
+  activeZone?: string;
+  /** "embed": la mappa dentro le pagine del sito (home, scheda zona) con i
+   *  propri controlli. "explorer": la mappa ridisegnata a pieno schermo —
+   *  niente overlay interni, i controlli stanno nel contenitore e la
+   *  selezione dell'indicatore arriva dalla prop. */
+  variant?: "embed" | "explorer";
+  /** indicatore attivo nella variante explorer: null = reputazione
+   *  complessiva, chiave = qualità percepita di quel criterio. */
+  indicator?: string | null;
+  onIndicatorChange?: (k: string | null) => void;
+  /** filtri visivi dei punti immobile (pannello «Filtri»). */
+  filters?: MapPointFilters;
+  /** click su un comune del catalogo: apre la scheda zona in basso. */
+  onZonePick?: (zoneId: string) => void;
+  /** comandi esposti al contenitore (focusZone, italyView, locate). */
+  apiRef?: { current: MapViewportApi | null };
+  /** dati già scaricati dal contenitore (l'esploratore li condivide con
+   *  scheda zona e filtri): se presenti non si fa una seconda richiesta. */
+  data?: MapData | null;
+}) {
   const { myZone, setMyZone, toast } = useApp();
-  const [data, setData] = useState<MapData | null>(null);
-  // criteri selezionati per la colorazione ([] = reputazione complessiva):
-  // se ne possono attivare più insieme (media ponderata dei voti)
+  const [ownData, setOwnData] = useState<MapData | null>(null);
+  // dati effettivi: quelli passati dal contenitore, oppure i propri
+  const data = fetchedData !== undefined ? fetchedData : ownData;
+  // criterio selezionato per la colorazione nella variante embed:
+  // null = reputazione complessiva; una sola chiave = quel criterio
   const [critSel, setCritSel] = useState<string[]>([]);
   const holderRef = useRef<HTMLDivElement | null>(null);
   const MLRef = useRef<typeof MapLibreNS | null>(null);
@@ -152,29 +228,44 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
   // — map.isStyleLoaded() è inutilizzabile come guardia perché dipende dai
   // tile in caricamento (vedi redraw)
   const styleReadyRef = useRef(false);
-  const comuniFeatRef = useRef<Map<string, GeoJSON.Feature>>(new Map());
+  // comuni: suddivisione di TUTTI i comuni d'Italia. CONFINI ISTAT in
+  // GeoJSON locale per regione (caricati on demand), chiave = nome
+  // normalizzato (comuneKey); RISERVA del geocoder (Nominatim) per le
+  // città del catalogo che non trovano il proprio poligono ISTAT,
+  // chiave = id della zona
+  const comuniBundledRef = useRef<Map<string, GeoJSON.Feature>>(new Map());
+  const comuniFallbackRef = useRef<Map<string, GeoJSON.Feature>>(new Map());
+  const comuniRegionsRef = useRef<Set<string>>(new Set());
+  const regioniBboxRef = useRef<Map<string, [number, number, number, number]> | null>(null);
   const comuniAskedRef = useRef<Set<string>>(new Set());
-  // contorni provinciali (GeoJSON on demand, serve quando non c'è la chiave
-  // MapTiler e quindi nemmeno il tileset Countries con le province)
-  const provFeatRef = useRef<Map<string, GeoJSON.Feature>>(new Map());
-  const provAskedRef = useRef<Set<string>>(new Set());
   // valori correnti per i ridisegni e i callback (niente closure stantie)
-  const live = useRef<{ data: MapData | null; mode: string; activeZone?: string; myZone: string | null; critSel: string[] }>({ data: null, mode, activeZone, myZone, critSel: [] });
+  const live = useRef<{
+    data: MapData | null; mode: string; activeZone?: string; myZone: string | null;
+    critSel: string[]; indicator: string | null; variant: "embed" | "explorer";
+    filters?: MapPointFilters; onZonePick?: (zoneId: string) => void;
+  }>({ data: null, mode, activeZone, myZone, critSel: [], indicator, variant, filters, onZonePick });
 
   useEffect(() => {
-    void api<MapData>("/api/public/map").then(res => { if (res.ok) setData(res); });
-  }, []);
+    if (fetchedData !== undefined) return; // il contenitore passa i dati suoi
+    void api<MapData>("/api/public/map").then(res => { if (res.ok) setOwnData(res); });
+  }, [fetchedData]);
 
   /* ---- espressioni colore dei coropleti (match sui nomi) ---- */
 
-  // valore da colorare per una riga di aggregato in funzione dei criteri
-  // selezionati: nessun filtro → media complessiva; filtri attivi → media
-  // ponderata dei criteri selezionati, null se non ci sono voti per quei
-  // criteri (l'area resta trasparente: NON cade sul complessivo, che è un
-  // dato diverso da quello richiesto)
+  /** indicatore attivo in questo momento: nella variante explorer arriva
+   *  dalla prop (i chip stanno nel contenitore), in embed dallo stato
+   *  interno; una sola chiave oppure null = reputazione complessiva. */
+  const effKey = (): string | null =>
+    live.current.variant === "explorer" ? live.current.indicator : (live.current.critSel[0] ?? null);
+
+  // valore da colorare per una riga di aggregato in funzione dell'indicatore
+  // attivo: nessun indicatore → media complessiva; indicatore → media dei voti
+  // di quel criterio, null se non ci sono voti (l'area resta trasparente:
+  // NON cade sul complessivo, che è un dato diverso da quello richiesto)
   function rowValue(row: { mean: number; n: number; criteria?: CritMap }): number | null {
-    if (live.current.critSel.length) {
-      const v = critAggregate(row.criteria, live.current.critSel);
+    const k = effKey();
+    if (k) {
+      const v = critAggregate(row.criteria, [k]);
       return v ? v.mean : null;
     }
     return row.mean;
@@ -220,36 +311,20 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       : "rgba(0,0,0,0)";
   }
 
-  // province GeoJSON on demand (senza chiave MapTiler): chiave = nome
-  // normalizzato senza prefissi ("varese", "milano"); le province in attesa
-  // (recensioni sotto soglia) prendono una tinta neutra leggera
-  function provinceGeoMatch(): MapLibreNS.ExpressionSpecification | string {
-    const d = live.current.data;
-    const pairs: Array<string> = [];
-    for (const p of d?.admin.provinces || []) {
-      const v = rowValue(p);
-      if (v != null) pairs.push(provinceNormOf(p.name), scoreBandColor(v));
-    }
-    for (const p of d?.admin.provincesPending || []) {
-      pairs.push(provinceNormOf(p.name), "rgba(120,134,146,0.12)");
-    }
-    return pairs.length
-      ? ["match", ["get", "n"], ...pairs, "rgba(0,0,0,0)"] as unknown as MapLibreNS.ExpressionSpecification
-      : "rgba(0,0,0,0)";
-  }
-
-  // comuni: chiave = nome normalizzato del comune (proprietà "n");
-  // i comuni in attesa (recensioni sotto soglia) prendono una tinta neutra
+  // comuni: chiave = nome normalizzato del comune (proprietà "n").
+  // Le città del catalogo SOPRA soglia portano il colore della qualità;
+  // quelle del catalogo sotto soglia mapMinAggregate portano il grigio
+  // «Pochi dati»; i comuni fuori catalogo restano trasparenti.
   function comuneMatch(): MapLibreNS.ExpressionSpecification | string {
     const d = live.current.data;
     const pairs: Array<string> = [];
     for (const z of d?.zones || []) {
       if (!z.place) {
-        if (z.placeCount > 0) pairs.push(normName(z.name), "rgba(120,134,146,0.12)");
+        pairs.push(comuneKey(z.name), MAP_SCALE.few);
         continue;
       }
       const v = rowValue({ mean: z.place.mean, n: z.place.n, criteria: z.place.criteria });
-      if (v != null) pairs.push(normName(z.name), scoreBandColor(v));
+      pairs.push(comuneKey(z.name), v == null ? MAP_SCALE.few : mapQualityColor(v));
     }
     return pairs.length
       ? ["match", ["get", "n"], ...pairs, "rgba(0,0,0,0)"] as unknown as MapLibreNS.ExpressionSpecification
@@ -280,7 +355,6 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
     }
     if (!map.getSource("zz-zone-areas")) map.addSource("zz-zone-areas", { type: "geojson", data: EMPTY_FC });
     if (!map.getSource("zz-comuni")) map.addSource("zz-comuni", { type: "geojson", data: EMPTY_FC });
-    if (!map.getSource("zz-province-geo")) map.addSource("zz-province-geo", { type: "geojson", data: EMPTY_FC });
     if (!map.getSource("zz-props")) map.addSource("zz-props", { type: "geojson", data: EMPTY_FC });
 
     // REGIONI — coropleto (vista Italia)
@@ -288,7 +362,7 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       map.addLayer({
         id: "zz-regioni-fill", type: "fill", source: "zz-regioni",
         maxzoom: Z_REGIONE_MAX,
-        paint: { "fill-color": regionMatch(), "fill-opacity": 0.55 },
+        paint: { "fill-color": regionMatch(), "fill-opacity": live.current.variant === "explorer" ? 0.66 : 0.55 },
       }, symbol);
       map.addLayer({
         id: "zz-regioni-line", type: "line", source: "zz-regioni",
@@ -307,7 +381,7 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
           source: "zz-countries", "source-layer": "administrative",
           minzoom: Z_PROVINCIA_MIN, maxzoom: Z_PROVINCIA_MAX,
           filter: ["all", ["==", ["get", "level"], 1], ["==", ["get", "iso_a2"], "IT"]] as unknown as MapLibreNS.FilterSpecification,
-          paint: { "fill-color": provinceMatch(), "fill-opacity": 0.55 },
+          paint: { "fill-color": provinceMatch(), "fill-opacity": live.current.variant === "explorer" ? 0.66 : 0.55 },
         }, symbol);
         map.addLayer({
           id: "zz-province-line", type: "line",
@@ -321,54 +395,32 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       }
     }
 
-    // PROVINCE (GeoJSON on demand) — senza la chiave MapTiler non esiste il
-    // tileset Countries: i contorni delle province CON recensioni (pubblicate
-    // o in attesa) arrivano dal geocoder come già avviene per i comuni, così
-    // il livello provinciale funziona in ogni configurazione
-    if (!hasCountries) {
-      if (!map.getLayer("zz-province-geo-fill")) {
-        map.addLayer({
-          id: "zz-province-geo-fill", type: "fill", source: "zz-province-geo",
-          minzoom: Z_PROVINCIA_MIN, maxzoom: Z_PROVINCIA_MAX,
-          paint: { "fill-color": provinceGeoMatch(), "fill-opacity": 0.55 },
-        }, symbol);
-        map.addLayer({
-          id: "zz-province-geo-line", type: "line", source: "zz-province-geo",
-          minzoom: Z_PROVINCIA_MIN, maxzoom: Z_PROVINCIA_MAX,
-          filter: ["!", ["get", "pending"]] as unknown as MapLibreNS.FilterSpecification,
-          paint: { "line-color": "#ffffff", "line-opacity": 0.4, "line-width": 0.9 },
-        }, symbol);
-        map.addLayer({
-          id: "zz-province-geo-pending", type: "line", source: "zz-province-geo",
-          minzoom: Z_PROVINCIA_MIN, maxzoom: Z_PROVINCIA_MAX,
-          filter: ["get", "pending"] as unknown as MapLibreNS.FilterSpecification,
-          paint: { "line-color": "#8B95A0", "line-width": 1.2, "line-opacity": 0.6, "line-dasharray": [3, 2] },
-        }, symbol);
-      } else {
-        map.setPaintProperty("zz-province-geo-fill", "fill-color", provinceGeoMatch());
-      }
-    }
-
-    // COMUNI — coropleto dei comuni del catalogo (zoom ravvicinato); le
-    // aree "in attesa" (recensioni sotto soglia) restano con tinta neutra
-    // leggera e contorno tratteggiato, cliccabili con la spiegazione
+    // COMUNI — coropleto della suddivisione comunale (zoom ravvicinato):
+    // TUTTI i comuni d'Italia dai file ISTAT per regione, colorati per la
+    // reputazione del comune quando la città è nel catalogo con recensioni
+    // sopra soglia; riserve del geocoder per i nomi che non matchano
     if (!map.getLayer("zz-comuni-fill")) {
       map.addLayer({
         id: "zz-comuni-fill", type: "fill", source: "zz-comuni",
         minzoom: Z_COMUNE_MIN,
-        paint: { "fill-color": comuneMatch(), "fill-opacity": 0.5 },
+        paint: { "fill-color": comuneMatch(), "fill-opacity": live.current.variant === "explorer" ? 0.62 : 0.5 },
       }, symbol);
       map.addLayer({
         id: "zz-comuni-line", type: "line", source: "zz-comuni",
         minzoom: Z_COMUNE_MIN,
-        filter: ["!", ["get", "pending"]] as unknown as MapLibreNS.FilterSpecification,
-        paint: { "line-color": "#ffffff", "line-opacity": 0.55, "line-width": 1.4 },
+        // blu scuro come il bordo nazionale: i confini comunali devono
+        // leggersi anche sui comuni neutri (fill trasparente) sopra la
+        // cartografia chiara, che altrimenti li annulla
+        paint: { "line-color": "#274B6D", "line-opacity": 0.6, "line-width": 1.5 },
       }, symbol);
+      // evidenza del COMUNE SELEZIONATO (scheda zona aperta): contorno
+      // spesso e scuro sul poligono comunale — il filtro si aggiorna a ogni
+      // ridisegno con l'id della zona attiva (nessun match se assente)
       map.addLayer({
-        id: "zz-comuni-pending-line", type: "line", source: "zz-comuni",
+        id: "zz-comune-sel", type: "line", source: "zz-comuni",
         minzoom: Z_COMUNE_MIN,
-        filter: ["get", "pending"] as unknown as MapLibreNS.FilterSpecification,
-        paint: { "line-color": "#8B95A0", "line-width": 1.2, "line-opacity": 0.6, "line-dasharray": [3, 2] },
+        filter: ["==", ["coalesce", ["get", "id"], ""], "__zz_nessuno__"] as unknown as MapLibreNS.FilterSpecification,
+        paint: { "line-color": "#14212E", "line-width": 3, "line-opacity": 0.95 },
       }, symbol);
     } else {
       map.setPaintProperty("zz-comuni-fill", "fill-color", comuneMatch());
@@ -406,12 +458,10 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
             6, ["+", 5, ["min", 4, ["get", "n"]]],
             10, ["+", 8, ["min", 7, ["get", "n"]]],
           ] as unknown as MapLibreNS.ExpressionSpecification,
-          "circle-color": [
-            "case", [">=", ["coalesce", ["get", "mean"], -1], 0],
-            ["step", ["coalesce", ["get", "mean"], 0], "#A63A2B", 4, "#C07A2D", 6, "#C9A227", 8, "#2C6E49"],
-            "#9AA4AE",
-          ] as unknown as MapLibreNS.ExpressionSpecification,
-          "circle-stroke-color": "#ffffff", "circle-stroke-width": 2, "circle-stroke-opacity": 0.95,
+          // punti immobile neutri (bianchi), come nel ridisegno grafico:
+          // il punteggio si legge nella scheda/popup, non dal colore
+          "circle-color": "#FFFFFF",
+          "circle-stroke-color": "#274B6D", "circle-stroke-width": 2, "circle-stroke-opacity": 1,
           "circle-opacity": 0.96,
         },
       }, symbol);
@@ -468,26 +518,34 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       }
     }
 
-    // valore del pin/area di una città: con filtri per criterio attivi segue
-    // i voti della scheda città; senza filtri l'aggregato complessivo. Con
-    // filtro attivo ma nessun voto su quei criteri → null (pin "n. d.")
+    // valore del pin/area di una città: con un indicatore attivo segue i
+    // voti della scheda città per quel criterio; senza indicatore l'aggregato
+    // complessivo. Con indicatore attivo ma nessun voto → null (pin "n. d.")
     const pinValue = (z: MapData["zones"][number]) => {
-      if (live.current.critSel.length) return critAggregate(z.crit, live.current.critSel);
+      const k = effKey();
+      if (k) return critAggregate(z.crit, [k]);
       return z.aggregate ? { mean: z.aggregate.mean, n: z.aggregate.n, multi: false } : null;
     };
 
-    // marker: si ricostruiscono (sono pochi)
+    // contorno del comune selezionato (scheda zona aperta)
+    if (map.getLayer("zz-comune-sel")) {
+      map.setFilter("zz-comune-sel", ["==", ["coalesce", ["get", "id"], ""], az || "__zz_nessuno__"] as unknown as MapLibreNS.FilterSpecification);
+    }
+
+    // marker città: si ricostruiscono (sono pochi). Solo nella variante
+    // embed — nel ridisegno a pieno schermo il territorio parla da solo
+    // (coropleti + punti immobile) e le città si scelgono dall'elenco,
+    // dalla ricerca o cliccando il comune.
     for (const m of markersRef.current) m.remove();
     markersRef.current = [];
+    if (live.current.variant !== "explorer") {
     for (const z of d.zones) {
       const pv = pinValue(z);
-      const color = scoreBandColor(pv ? pv.mean : null);
+      const color = mapQualityColor(pv ? pv.mean : null);
       const isActive = az === z.id, isMine = mz === z.id;
       const scoreHtml = pv
-        ? (pv.multi
-            ? `${fmt1(pv.mean)}/10 · ${live.current.critSel.length} criteri`
-            : `${fmt1(pv.mean)}/10 · ${pv.n}`)
-        : `<span class="zz-muted">${!live.current.critSel.length && z.suppressed ? "aggregati sospesi" : "n. d."}</span>`;
+        ? `${fmt1(pv.mean)}/10 · ${pv.n}`
+        : `<span class="zz-muted">${!effKey() && z.suppressed ? "aggregati sospesi" : "n. d."}</span>`;
       const dotOnly = chipHidden || (compact && !labeledIds!.has(z.id));
       const el = document.createElement("div");
       el.className = "zz-zone-pin-wrap";
@@ -507,22 +565,28 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
         .addTo(map);
       markersRef.current.push(marker);
     }
+    }
 
-    // aree città: cerchi indicativi con le stesse regole di prima
+    // aree città (cerchi indicativi): nella variante embed restano sempre; nel
+    // ridisegno a pieno schermo lasciano il posto ai poligoni comunali ISTAT
+    // appena il livello comunale è attivo (il confine vero batte il cerchio
+    // indicativo; l'evidenza della zona selezionata resta sul contorno scuro
+    // del poligono e sul pin attivo)
+    const areasEmpty = live.current.variant === "explorer" && zoom >= Z_COMUNE_MIN;
     const areas: GeoJSON.FeatureCollection = {
       type: "FeatureCollection",
-      features: d.zones.map(z => {
+      features: areasEmpty ? [] : d.zones.map(z => {
         const pv = pinValue(z);
-        const color = scoreBandColor(pv ? pv.mean : null);
+        const color = mapQualityColor(pv ? pv.mean : null);
         const isActive = az === z.id, isMine = mz === z.id;
         return {
           type: "Feature",
           properties: {
             color, suppressed: !pv,
-            fillOp: pv ? 0.14 : 0.05,
-            lineColor: isActive ? "#33658A" : color,
-            lineW: isActive ? 2.6 : isMine ? 2.1 : 1.2,
-            lineOp: isActive || isMine ? 0.9 : 0.5,
+            fillOp: pv ? 0.16 : 0.08,
+            lineColor: isActive ? "#14212E" : color,
+            lineW: isActive ? 3 : isMine ? 2.1 : 1.2,
+            lineOp: isActive || isMine ? 0.95 : 0.5,
           },
           geometry: circlePolygon(z.lat, z.lng, z.radiusM),
         };
@@ -530,14 +594,27 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
     };
     (map.getSource("zz-zone-areas") as MapLibreNS.GeoJSONSource | undefined)?.setData(areas);
 
-    // punti immobile (solo a zoom ravvicinato, modalità immobili)
+    // punti immobile (solo a zoom ravvicinato, modalità immobili):
+    // nella variante explorer i punti passano i filtri del pannello
+    // (punteggio minimo, numero minimo di indagini, solo verificate,
+    // natura dell'esperienza, tipologia)
+    const pf = live.current.filters;
+    const pointPasses = (mk: MapData["markers"][number]): boolean => {
+      if (!pf) return true;
+      if (pf.minScore != null && (mk.mean == null || mk.mean < pf.minScore)) return false;
+      if (pf.minN != null && mk.n < pf.minN) return false;
+      if (pf.verifOnly && !(mk as { verifiedN?: number }).verifiedN) return false;
+      if (pf.kinds.length && !mk.kinds?.some(k => pf.kinds.includes(k))) return false;
+      if (pf.tipos.length && !(mk.subtitle && pf.tipos.includes(mk.subtitle))) return false;
+      return true;
+    };
     const propsFc: GeoJSON.FeatureCollection = {
       type: "FeatureCollection",
-      features: showProps ? d.markers.map(mk => {
+      features: showProps ? d.markers.filter(pointPasses).map(mk => {
         const city = d.zones.find(z => z.id === mk.zoneId)?.name || "";
         return {
           type: "Feature",
-          properties: { id: mk.id, name: mk.name, mean: mk.mean, n: mk.n, isDemo: mk.isDemo, city },
+          properties: { id: mk.id, name: mk.name, mean: mk.mean, n: mk.n, isDemo: mk.isDemo, city, subtitle: mk.subtitle || "" },
           geometry: { type: "Point", coordinates: [mk.lng, mk.lat] },
         };
       }) : [],
@@ -545,99 +622,115 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
     (map.getSource("zz-props") as MapLibreNS.GeoJSONSource | undefined)?.setData(propsFc);
   }, []);
 
-  /* ---- comuni: contorni on demand quando si zooma/cerca ---- */
+  /* ---- comuni: la suddivisione di TUTTI i comuni d'Italia ----
+   * Da zoom Z_COMUNE_FETCH si caricano i confini comunali ISTAT (un file
+   * GeoJSON per regione, public/comuni/r{regione}.geojson) delle regioni
+   * che intersecano la vista: la mappa mostra così TUTTI i comuni, colorati
+   * per reputazione quando la città è nel catalogo con recensioni sopra
+   * soglia, altrimenti solo con il proprio confine. Le città del catalogo
+   * che non trovano il poligono ISTAT (nome diverso) cadono sul contorno
+   * del geocoder pubblico, come prima. */
+
+  /** Ricostruisce la sorgente "zz-comuni": confini ISTAT (con il
+   *  collegamento alla zona del catalogo quando c'è: serve ai popup e ai
+   *  link alle schede) + riserve del geocoder non già coperte; aggiorna
+   *  anche il colore del coropleto. */
+  const pushComuni = useCallback(() => {
+    const map = mapRef.current;
+    const d = live.current.data;
+    if (!map || !d) return;
+    const byN = new Map<string, MapData["zones"][number]>();
+    for (const z of d.zones) byN.set(comuneKey(z.name), z);
+    const features: GeoJSON.Feature[] = [];
+    for (const [n, f] of comuniBundledRef.current) {
+      const z = byN.get(n);
+      features.push({
+        type: "Feature",
+        properties: { ...(f.properties as Record<string, unknown>), id: z?.id ?? null, entityId: z?.entityId ?? null },
+        geometry: f.geometry,
+      });
+    }
+    for (const f of comuniFallbackRef.current.values()) {
+      const n = String((f.properties as { n?: string } | null)?.n || "");
+      if (comuniBundledRef.current.has(n)) continue; // già coperto dai file ISTAT
+      features.push(f);
+    }
+    (map.getSource("zz-comuni") as MapLibreNS.GeoJSONSource | undefined)
+      ?.setData({ type: "FeatureCollection", features });
+    if (map.getLayer("zz-comuni-fill")) {
+      map.setPaintProperty("zz-comuni-fill", "fill-color", comuneMatch());
+    }
+  }, []);
+
   const fetchComuni = useCallback(async () => {
     const map = mapRef.current;
     const d = live.current.data;
     if (!map || !d || map.getZoom() < Z_COMUNE_FETCH) return;
-    // margine intorno alla vista (~15%): si chiedono i comuni visibili o in
-    // arrivo, senza il metodo .pad() che LngLatBounds non ha
     const b = map.getBounds();
     const latSpan = Math.max(0.02, b.getNorth() - b.getSouth());
     const lngSpan = Math.max(0.02, b.getEast() - b.getWest());
+
+    // 1) file ISTAT delle regioni che intersecano la vista (con margine
+    //    generoso: le bboxes regionali sono larghe, meglio un file in più
+    //    che un buco nella suddivisione); ogni file si scarica una volta
+    //    sola per sessione
+    const vw = b.getWest() - lngSpan * 0.35, ve = b.getEast() + lngSpan * 0.35;
+    const vs = b.getSouth() - latSpan * 0.35, vn = b.getNorth() + latSpan * 0.35;
+    const bboxes = regioniBboxRef.current;
+    const jobs: Array<Promise<void>> = [];
+    for (const [nome, bb] of bboxes || []) {
+      const url = comuniFileFor(nome);
+      if (!url || comuniRegionsRef.current.has(url)) continue;
+      if (bb[0] > ve || bb[2] < vw || bb[1] > vn || bb[3] < vs) continue;
+      comuniRegionsRef.current.add(url); // in carico: niente richieste doppie
+      jobs.push(
+        fetch(url).then(r => (r.ok ? r.json() : null)).then((gj: GeoJSON.FeatureCollection | null) => {
+          if (!gj) return;
+          for (const f of gj.features || []) {
+            const nome = comuneBaseName((f.properties as { nome?: string } | null)?.nome);
+            const n = normName(nome);
+            if (!n) continue;
+            comuniBundledRef.current.set(n, {
+              type: "Feature",
+              properties: { nome, n, prov: (f.properties as { prov?: string } | null)?.prov || "" },
+              geometry: f.geometry,
+            });
+          }
+        }).catch(() => { comuniRegionsRef.current.delete(url); }) // riprova al prossimo spostamento
+      );
+    }
+    if (jobs.length) await Promise.all(jobs);
+
+    // 2) aggiorna la sorgente con i comuni appena caricati
+    pushComuni();
+
+    // 3) riserva geocoder: solo città del catalogo in vista il cui comune
+    //    non è nei file ISTAT (nome diverso o geometria mancante)
     const margin = (v: number) => v * 0.15;
     const inView = (lng: number, lat: number) =>
       lng >= b.getWest() - margin(lngSpan) && lng <= b.getEast() + margin(lngSpan) &&
       lat >= b.getSouth() - margin(latSpan) && lat <= b.getNorth() + margin(latSpan);
-    // comuni con reputazione pubblicata (place) o "in attesa" (recensioni
-    // sotto soglia: contorno tratteggiato + popup con il conteggio)
     const pending = d.zones
-      .filter(z => (z.place || z.placeCount > 0) && !comuniAskedRef.current.has(z.id))
+      .filter(z => z.place && !comuniAskedRef.current.has(z.id))
       .filter(z => inView(z.lng, z.lat))
+      .filter(z => !comuniBundledRef.current.has(comuneKey(z.name)))
       .slice(0, 6);
+    let fetched = false;
     for (const z of pending) {
       comuniAskedRef.current.add(z.id);
       const q = new URLSearchParams({ name: z.name, province: z.province || "", region: z.region || "" });
       const res = await api<{ polygon: { type: string; coordinates: unknown } | null }>(`/api/public/zone-outline?${q.toString()}`);
       if (res.ok && res.polygon) {
-        comuniFeatRef.current.set(z.id, {
+        comuniFallbackRef.current.set(z.id, {
           type: "Feature",
-          properties: { id: z.id, nome: z.name, n: normName(z.name), entityId: z.entityId, pending: !z.place },
+          properties: { id: z.id, nome: z.name, n: comuneKey(z.name), entityId: z.entityId },
           geometry: res.polygon as GeoJSON.Geometry,
         });
+        fetched = true;
       }
     }
-    if (pending.length) {
-      (map.getSource("zz-comuni") as MapLibreNS.GeoJSONSource | undefined)
-        ?.setData({ type: "FeatureCollection", features: [...comuniFeatRef.current.values()] });
-      // il match dei colori cambia solo se arrivano nuovi comuni
-      if (map.getLayer("zz-comuni-fill")) {
-        map.setPaintProperty("zz-comuni-fill", "fill-color", comuneMatch());
-      }
-    }
-  }, []);
-
-  /* ---- province: contorni on demand quando si zooma (senza MapTiler) ---- */
-  const fetchProvinces = useCallback(async () => {
-    const map = mapRef.current;
-    const d = live.current.data;
-    // con la chiave MapTiler le province arrivano dal tileset Countries:
-    // niente richieste al geocoder
-    if (!map || !d || MAPTILER_KEY) return;
-    // fascia utile: leggermente prima del livello provinciale e finché resta
-    // visibile (sopra ~10 il livello non si vede e non serve precaricare)
-    const zoom = map.getZoom();
-    if (zoom < Z_PROVINCIA_MIN - 0.4 || zoom > Z_PROVINCIA_MAX + 1) return;
-    // province con aggregato pubblicato o "in attesa" (sotto soglia): sono
-    // poche (decine al massimo, cache 24h lato server), quindi al primo
-    // evento utile nella fascia di zoom si chiedono TUTTE, una alla volta
-    // con una piccola pausa (gentilezza verso il geocoder pubblico, che
-    // raccomanda max 1 req/s)
-    const rows: Array<{ name: string; pending: boolean }> = [];
-    for (const p of d.admin.provinces) rows.push({ name: p.name, pending: false });
-    for (const p of d.admin.provincesPending) rows.push({ name: p.name, pending: true });
-    const zoneByProv = new Map<string, string | null>(); // nome prov → regione (per la query)
-    for (const z of d.zones) {
-      if (z.province && !zoneByProv.has(provinceNormOf(z.province))) {
-        zoneByProv.set(provinceNormOf(z.province), z.region);
-      }
-    }
-    const asked = rows.filter(p => !provAskedRef.current.has(provinceNormOf(p.name))).slice(0, 20);
-    let arrived = 0;
-    for (const p of asked) {
-      const key = provinceNormOf(p.name);
-      provAskedRef.current.add(key);
-      if (arrived > 0) await new Promise(r => setTimeout(r, 250));
-      const region = zoneByProv.get(key) || "";
-      const q = new URLSearchParams({ name: p.name, region, level: "provincia" });
-      const res = await api<{ polygon: { type: string; coordinates: unknown } | null }>(`/api/public/zone-outline?${q.toString()}`);
-      if (res.ok && res.polygon) {
-        arrived += 1;
-        provFeatRef.current.set(key, {
-          type: "Feature",
-          properties: { nome: p.name, n: key, pending: p.pending },
-          geometry: res.polygon as GeoJSON.Geometry,
-        });
-      }
-    }
-    if (asked.length) {
-      (map.getSource("zz-province-geo") as MapLibreNS.GeoJSONSource | undefined)
-        ?.setData({ type: "FeatureCollection", features: [...provFeatRef.current.values()] });
-      if (map.getLayer("zz-province-geo-fill")) {
-        map.setPaintProperty("zz-province-geo-fill", "fill-color", provinceGeoMatch());
-      }
-    }
-  }, []);
+    if (fetched) pushComuni();
+  }, [pushComuni]);
 
   // inizializzazione MapLibre (una sola volta, all'arrivo dei dati)
   useEffect(() => {
@@ -686,7 +779,8 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
       map.addControl(new maplibregl.ScaleControl({ unit: "metric", maxWidth: 110 }), "bottom-left");
       map.addControl(new maplibregl.AttributionControl({
-        compact: true,
+        // attribuzione sempre leggibile (non solo l'icona a comparsa)
+        compact: false,
         customAttribution: MAPTILER_KEY
           ? '<a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener">© MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>'
           : undefined,
@@ -714,7 +808,9 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       roFitLocal.observe(holder);
       map.on("resize", () => { if (!fitted && styleReadyRef.current) fitItaly(); });
 
-      // confini ISTAT delle regioni: GeoJSON locale semplificato (92 KB)
+      // confini ISTAT delle regioni: GeoJSON locale semplificato (92 KB).
+      // Si precalcolano anche i bbox delle regioni: servono a scegliere i
+      // file dei comuni (uno per regione) da scaricare in base alla vista
       void fetch("/regioni-italia.geojson").then(r => (r.ok ? r.json() : null)).then((gj: GeoJSON.FeatureCollection | null) => {
         if (!gj || disposed) return;
         regioniRef.current = {
@@ -725,15 +821,23 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
             geometry: f.geometry,
           })),
         };
+        const bb = new Map<string, [number, number, number, number]>();
+        for (const f of regioniRef.current.features) {
+          const box = bboxOfGeom(f.geometry);
+          const nome = String((f.properties as { nome?: string } | null)?.nome || "");
+          if (box && nome) bb.set(nome, box);
+        }
+        regioniBboxRef.current = bb;
         (map.getSource("zz-regioni") as MapLibreNS.GeoJSONSource | undefined)?.setData(regioniRef.current);
         if (map.getLayer("zz-regioni-fill")) {
           map.setPaintProperty("zz-regioni-fill", "fill-color", regionMatch());
         }
+        void fetchComuni(); // ora che i bbox ci sono, la vista può già avere comuni da caricare
       });
 
       map.on("style.load", () => { styleReadyRef.current = true; installLayers(); redraw(); });
-      map.on("zoomend", () => { redraw(); void fetchProvinces(); });
-      map.on("moveend", () => { redraw(); void fetchComuni(); void fetchProvinces(); });
+      map.on("zoomend", () => { redraw(); });
+      map.on("moveend", () => { redraw(); void fetchComuni(); });
 
       // popup dei punti immobile
       map.on("click", "zz-props", e => {
@@ -754,37 +858,48 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
             </div>`)
           .addTo(map);
       });
-      // popup del comune (livello comunale): il punteggio segue i filtri
-      // per criterio attivi in quel momento (la feature porta l'id della
-      // zona, i valori si leggono dai dati vivi, non stantii); per i comuni
-      // "in attesa" (recensioni sotto soglia) il popup spiega quante ne
-      // mancano invece di lasciare l'area muta
+      // popup del comune (livello comunale): il punteggio segue l'indicatore
+      // attivo (la feature porta l'id della zona, i valori si leggono dai
+      // dati vivi, non stantii). I comuni FUORI catalogo — la maggior parte
+      // della suddivisione — invitano a scrivere la prima recensione.
+      // Nel ridisegno a pieno schermo (explorer) il click su un comune del
+      // catalogo NON apre popup: apre la scheda zona in basso.
       map.on("click", "zz-comuni-fill", e => {
         const f = e.features?.[0];
         if (!f) return;
-        const p = f.properties as { id?: string; nome: string; entityId: string | null };
+        const p = f.properties as { id?: string; nome: string; prov?: string; entityId: string | null };
         const z = live.current.data?.zones.find(zz => zz.id === p.id);
-        const sel = live.current.critSel;
+        if (z && live.current.variant === "explorer" && live.current.onZonePick) {
+          live.current.onZonePick(z.id);
+          return;
+        }
+        if (!z) {
+          new maplibregl.Popup({ className: "zz-popup", closeButton: true, maxWidth: "280px" })
+            .setLngLat(e.lngLat)
+            .setHTML(
+              `<div class="zz-pop">
+              <strong>${esc(p.nome)}</strong>
+              <div class="zz-pop-sub">Comune${p.prov ? ` · ${esc(p.prov)}` : ""}</div>
+              <div class="zz-pop-score" style="color:${scoreBandColor(null)}">Nessuna recensione pubblicata</div>
+              <a href="#/recensione" class="zz-pop-link">Aggiungi questo comune e scrivi la prima recensione</a>
+            </div>`)
+            .addTo(map);
+          return;
+        }
+        const sel = effKey() ? [effKey()!] : [];
         const selDefs = (live.current.data?.criteriaList || []).filter(c => sel.includes(c.key));
-        const soglia = live.current.data?.thresholds.mapMinAggregate ?? 3;
         let sub = "Comune · reputazione del territorio";
         let scoreHtml = "n. d.";
         let meanNum: number | null = z?.place?.mean ?? null;
-        if (!z?.place && (z?.placeCount ?? 0) > 0) {
-          sub = "Comune · reputazione in attesa";
-          scoreHtml = `${z!.placeCount} di ${soglia} recensioni: l'area si colora al raggiungimento della soglia di pubblicazione`;
-          meanNum = null;
-        } else if (sel.length && z) {
+        if (sel.length && z) {
           const v = critAggregate(z.place?.criteria, sel);
-          // etichetta completa per un criterio, corte per più criteri
-          const lab = selDefs.length === 1
-            ? selDefs[0].label
-            : selDefs.map(c => criterionShortLabel(c.key, c.label)).join(" + ");
+          // etichetta completa del criterio selezionato
+          const lab = selDefs.length === 1 ? selDefs[0].label : selDefs.map(c => criterionShortLabel(c.key, c.label)).join(" + ");
           sub = `Comune · ${lab}`;
           meanNum = v ? v.mean : null;
           scoreHtml = v
-            ? `${fmt1(v.mean)}/10 · ${v.multi ? `media di ${sel.length} criteri` : `${v.n} ${v.n === 1 ? "recensione" : "recensioni"}`}`
-            : "Nessun voto per i criteri selezionati";
+            ? `${fmt1(v.mean)}/10 · ${v.n} ${v.n === 1 ? "recensione" : "recensioni"}`
+            : "Nessun voto per il criterio selezionato";
         } else if (z?.place) {
           scoreHtml = `${fmt1(z.place.mean)}/10 · ${z.place.n} ${z.place.n === 1 ? "recensione" : "recensioni"}`;
         }
@@ -799,52 +914,59 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
             </div>`)
           .addTo(map);
       });
-      // popup della PROVINCIA: vale per il livello GeoJSON (senza chiave
-      // MapTiler) e per quello dal tileset Countries (con chiave); i valori
-      // si leggono dai dati vivi per seguire i filtri per criterio
-      const provPopup = (e: MapLibreNS.MapMouseEvent & { features?: Array<{ properties: Record<string, unknown> }> }) => {
+      // popup di REGIONE e PROVINCIA (solo mappa a pieno schermo): leggere
+      // l'aggregato del territorio a vista Italia senza aprire schede
+      map.on("click", "zz-regioni-fill", e => {
+        if (live.current.variant !== "explorer") return;
         const f = e.features?.[0];
         if (!f) return;
-        const props = (f.properties || {}) as Record<string, unknown>;
-        // chiave del poligono: "n" (GeoJSON normalizzato) o "name" (tileset)
-        const normKey = provinceNormOf(String(props.n ?? props.name ?? ""));
+        const p = f.properties as { nome?: string; n?: string };
         const d = live.current.data;
-        const row = (d?.admin.provinces || []).find(pp => provinceNormOf(pp.name) === normKey);
-        const pend = (d?.admin.provincesPending || []).find(pp => provinceNormOf(pp.name) === normKey);
-        const soglia = d?.thresholds.mapMinAggregate ?? 3;
-        const sel = live.current.critSel;
-        let nome = String(props.nome ?? props.name ?? "");
-        let sub = "Provincia · reputazione del territorio";
-        let scoreHtml = "n. d.";
+        const row = (d?.admin.regions || []).find(r => normName(regionCanonical(r.name) || "") === String(p.n || ""));
+        const k = effKey();
+        const lab = k ? (d?.criteriaList.find(c => c.key === k)?.label || "criterio") : "reputazione del territorio";
+        let html = "Nessuna recensione pubblicata";
         let meanNum: number | null = null;
         if (row) {
-          meanNum = rowValue(row);
-          if (sel.length) {
-            const v = critAggregate(row.criteria, sel);
-            meanNum = v ? v.mean : null;
-            scoreHtml = v
-              ? `${fmt1(v.mean)}/10 · ${v.multi ? `media di ${sel.length} criteri` : `${v.n} ${v.n === 1 ? "recensione" : "recensioni"}`}`
-              : "Nessun voto per i criteri selezionati";
-          } else {
-            scoreHtml = `${fmt1(row.mean)}/10 · ${row.n} ${row.n === 1 ? "recensione" : "recensioni"}`;
-          }
-        } else if (pend) {
-          sub = "Provincia · reputazione in attesa";
-          scoreHtml = `${pend.n} di ${soglia} recensioni: l'area si colorerà al raggiungimento della soglia di pubblicazione`;
+          const v = k ? critAggregate(row.criteria, [k]) : (row.mean != null ? { mean: row.mean, n: row.n, multi: false } : null);
+          if (v) { meanNum = v.mean; html = `${fmt1(v.mean)}/10 · ${v.n} ${v.n === 1 ? "recensione" : "recensioni"}`; }
         }
         new maplibregl.Popup({ className: "zz-popup", closeButton: true, maxWidth: "280px" })
           .setLngLat(e.lngLat)
           .setHTML(
             `<div class="zz-pop">
-              <strong>${esc(nome)}</strong>
-              <div class="zz-pop-sub">${esc(sub)}</div>
-              <div class="zz-pop-score" style="color:${scoreBandColor(meanNum)}">${scoreHtml}</div>
+              <strong>${esc(p.nome || "Regione")}</strong>
+              <div class="zz-pop-sub">Regione · ${esc(lab)}</div>
+              <div class="zz-pop-score" style="color:${scoreBandColor(meanNum)}">${html}</div>
             </div>`)
           .addTo(map);
-      };
-      map.on("click", "zz-province-geo-fill", provPopup);
-      map.on("click", "zz-province-fill", provPopup);
-      for (const layerId of ["zz-props", "zz-comuni-fill", "zz-province-geo-fill", "zz-province-fill"]) {
+      });
+      map.on("click", "zz-province-fill", e => {
+        if (live.current.variant !== "explorer") return;
+        const f = e.features?.[0];
+        if (!f) return;
+        const p = f.properties as { name?: string };
+        const d = live.current.data;
+        const row = (d?.admin.provinces || []).find(r => tilerProvinceOf(r.name) === String(p.name || ""));
+        const k = effKey();
+        const lab = k ? (d?.criteriaList.find(c => c.key === k)?.label || "criterio") : "reputazione del territorio";
+        let html = "Nessuna recensione pubblicata";
+        let meanNum: number | null = null;
+        if (row) {
+          const v = k ? critAggregate(row.criteria, [k]) : (row.mean != null ? { mean: row.mean, n: row.n, multi: false } : null);
+          if (v) { meanNum = v.mean; html = `${fmt1(v.mean)}/10 · ${v.n} ${v.n === 1 ? "recensione" : "recensioni"}`; }
+        }
+        new maplibregl.Popup({ className: "zz-popup", closeButton: true, maxWidth: "280px" })
+          .setLngLat(e.lngLat)
+          .setHTML(
+            `<div class="zz-pop">
+              <strong>${esc(row?.name || p.name || "Provincia")}</strong>
+              <div class="zz-pop-sub">Provincia · ${esc(lab)}</div>
+              <div class="zz-pop-score" style="color:${scoreBandColor(meanNum)}">${html}</div>
+            </div>`)
+          .addTo(map);
+      });
+      for (const layerId of ["zz-props", "zz-comuni-fill", "zz-regioni-fill", "zz-province-fill"]) {
         map.on("mouseenter", layerId, () => { map.getCanvas().style.cursor = "pointer"; });
         map.on("mouseleave", layerId, () => { map.getCanvas().style.cursor = ""; });
       }
@@ -852,7 +974,6 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       installLayers();
       redraw();
       void fetchComuni();
-      void fetchProvinces();
       // tiene la mappa allineata quando il contenitore cambia dimensione
       ro = new ResizeObserver(() => map.resize());
       ro.observe(holder);
@@ -868,24 +989,27 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
       mapRef.current = null;
       MLRef.current = null;
       comuniAskedRef.current = new Set();
-      comuniFeatRef.current = new Map();
-      provAskedRef.current = new Set();
-      provFeatRef.current = new Map();
+      comuniBundledRef.current = new Map();
+      comuniFallbackRef.current = new Map();
+      comuniRegionsRef.current = new Set();
+      regioniBboxRef.current = null;
     };
   }, [data]);
 
   // ridisegno quando cambiano dati, modalità, zona attiva, città di
   // riferimento o FILTRO PER CRITERIO: i tre coropleti vengono ripitturati
-  // (installLayers aggiorna le espressioni colore) e pin/aree ricostruiti
+  // (installLayers aggiorna le espressioni colore), pin/aree ricostruiti e
+  // la sorgente comuni riaccoppiata al catalogo (id/entityId dei popup)
   useEffect(() => {
-    live.current = { data, mode, activeZone, myZone, critSel };
+    live.current = { data, mode, activeZone, myZone, critSel, indicator, variant, filters, onZonePick };
     const map = mapRef.current;
     if (!map) return;
     if (styleReadyRef.current) {
       installLayers();
       redraw();
+      pushComuni();
     }
-  }, [data, mode, activeZone, myZone, critSel, installLayers, redraw]);
+  }, [data, mode, activeZone, myZone, critSel, indicator, variant, filters, onZonePick, installLayers, redraw, pushComuni]);
 
   const focusZone = useCallback((zoneId: string, animate = true) => {
     const map = mapRef.current;
@@ -896,6 +1020,9 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
   }, []);
   const italyView = useCallback(() => {
     mapRef.current?.fitBounds(ITALY, { padding: 14 });
+  }, []);
+  const flyTo = useCallback((lat: number, lng: number, zoom = 11.5) => {
+    mapRef.current?.flyTo({ center: [lng, lat], zoom, duration: 0.9 });
   }, []);
 
   const useGps = () => {
@@ -930,6 +1057,14 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
     );
   };
 
+  // comandi esposti al contenitore (variante explorer): sempre aggiornati,
+  // così il bottone «vicino a me» del pannello usa i dati e i toast vivi
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = { focusZone, italyView, locate: useGps, flyTo };
+    return () => { apiRef.current = null; };
+  });
+
   if (!data) {
     return (
       <div className="map-viewport" role="application" aria-label="Mappa in caricamento">
@@ -939,12 +1074,13 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
   }
 
   return (
-    <div className="map-viewport" role="application"
-      aria-label="Mappa delle reputazioni del territorio italiano (cartografia MapTiler/OpenStreetMap). Trascina per esplorare, usa la rotella o i pulsanti per lo zoom. A livello nazionale le regioni sono colorate per reputazione; zoomando passano province e comuni; le aree con poche recensioni restano tratteggiate finché non raggiungono la soglia di pubblicazione. I pulsanti Criterio colorano regioni, province e comuni in base ai singoli criteri di valutazione delle zone. I pin delle città aprono la loro scheda, i punti immobile aprono una scheda sintetica.">
+    <div className={`map-viewport${variant === "explorer" ? " mapx-full" : ""}`} role="application"
+      aria-label="Mappa delle reputazioni del territorio italiano (cartografia MapTiler/OpenStreetMap). Trascina per esplorare, usa la rotella o i pulsanti per lo zoom. A livello nazionale le regioni sono colorate per reputazione; zoomando passano le province e poi la suddivisione in tutti i comuni d'Italia (confini ISTAT), colorati dove ci sono recensioni. I chip dell'indicatore colorano il territorio in base al singolo criterio di valutazione delle zone. I punti immobile aprono una scheda sintetica.">
       <div className="map-holder" ref={holderRef}></div>
       {/* pannello ricerca città + pulsanti Criterio IMPILATI in una colonna:
-          qualunque altezza assuma l'uno (su schermi stretti va a capo), i
-          pulsanti restano sempre SOTTO il pannello, mai coperti */}
+          solo nella variante embed — nella mappa ridisegnata i controlli
+          stanno nella colonna/pannello del contenitore, non sulla mappa */}
+      {variant !== "explorer" ? (
       <div className="map-topleft">
       <div className="map-loc">
         <span aria-hidden="true">◎</span>
@@ -975,20 +1111,23 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
           title="Reputazione complessiva: media di tutte le recensioni delle schede del territorio"
           onClick={() => setCritSel([])}>Complessiva</button>
         {(data.criteriaList || []).map(c => {
-          const on = critSel.includes(c.key);
+          const on = critSel[0] === c.key;
           return (
             <button type="button" key={c.key} className={`map-crit-chip${on ? " on" : ""}`}
-              aria-pressed={on} title={`Colora per: ${c.label} (secondo clic per disattivare; più criteri = media ponderata)`}
-              onClick={() => setCritSel(s => (s.includes(c.key) ? s.filter(x => x !== c.key) : [...s, c.key]))}>
+              aria-pressed={on} title={`Colora per: ${c.label} (secondo clic per tornare alla reputazione complessiva)`}
+              onClick={() => setCritSel(s => (s[0] === c.key ? [] : [c.key]))}>
               {criterionShortLabel(c.key, c.label)}
             </button>
           );
         })}
       </div>
       </div>
+      ) : null}
+      {variant !== "explorer" ? (
       <div className="map-italy-btn">
         <button type="button" onClick={italyView} title="Torna alla vista dell'Italia intera: regioni colorate per reputazione">Vista Italia</button>
       </div>
+      ) : null}
     </div>
   );
 }
@@ -996,11 +1135,15 @@ export function MapViewport({ mode = "immobili", activeZone }: { mode?: "immobil
 export function MapLegend() {
   return (
     <div className="map-legend">
-      <span className="leg-dot" style={{ background: scoreBandColor(9) }}></span> 8–10 ottimo
-      <span className="leg-dot" style={{ background: scoreBandColor(7) }}></span> 6–8 discreto
-      <span className="leg-dot" style={{ background: scoreBandColor(5) }}></span> 4–6 criticità
-      <span className="leg-dot" style={{ background: scoreBandColor(2) }}></span> 0–4 gravi criticità
-      <span className="small muted">Vista Italia: regioni colorate per reputazione · zoomando: province e comuni · aree tratteggiate = recensioni ancora sotto la soglia di pubblicazione (si colorano al raggiungimento) · pulsanti «Criterio»: colora per Servizi, Trasporti, Sicurezza, Verde e aria, Costi della vita (anche più criteri insieme) · fuori dall&apos;Italia oscurato · Cartografia © MapTiler, © OpenStreetMap contributors</span>
+      <span className="leg-grad" aria-hidden="true">
+        <span style={{ background: MAP_SCALE.low }}></span>
+        <span style={{ background: MAP_SCALE.midLow }}></span>
+        <span style={{ background: MAP_SCALE.midHigh }}></span>
+        <span style={{ background: MAP_SCALE.high }}></span>
+      </span>
+      Qualità bassa → alta
+      <span className="leg-few" aria-hidden="true" style={{ background: MAP_SCALE.few }}></span> Pochi dati
+      <span className="small muted">Vista Italia: regioni colorate per reputazione · zoomando: province e poi la suddivisione in tutti i comuni d&apos;Italia, colorati dove ci sono recensioni (confini comunali: dati ISTAT) · i chip dell&apos;indicatore colorano per Servizi, Trasporti, Sicurezza, Verde e aria, Costi · fuori dall&apos;Italia oscurato · Cartografia © MapTiler, © OpenStreetMap contributors</span>
     </div>
   );
 }

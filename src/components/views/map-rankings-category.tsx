@@ -5,64 +5,16 @@ import { useApp } from "@/lib/client/store";
 import { api, fmt1 } from "@/lib/client/api";
 import { navigate, useHashRoute } from "@/lib/client/router";
 import { Alert, Crumbs, EntityCard, insuffChip, MethodNoteBox, Stars, type EntCardData } from "../ui-kit";
-import { MapLegend, MapViewport } from "../map";
+import { MapExplorer } from "../map-explorer";
 import { AdSlot } from "../chrome";
 
 /* ---------- Mappa completa ---------- */
-type MapData = {
-  zones: Array<{ id: string; name: string; aggregate: { mean: number; n: number; sufficient: boolean } | null; suppressed: boolean; entityId: string | null }>;
-};
-
+// Ridisegno grafico: la mappa diventa un'applicazione a pieno schermo
+// (colonna di comandi 380 px su desktop, pillola di ricerca + Filtri e
+// scheda zona a tre stati su mobile). L'avviso privacy e l'elenco zone
+// sincronizzato stanno nel pannello «Filtri»/colonna, non più sopra la mappa.
 export function MapView() {
-  const { boot } = useApp();
-  const [mode, setMode] = useState<"immobili" | "zone">("immobili");
-  const [data, setData] = useState<MapData | null>(null);
-  useEffect(() => {
-    void api<MapData>("/api/public/map").then(res => { if (res.ok) setData(res); });
-  }, []);
-  if (!boot) return null;
-  return (
-    <div className="container">
-      <div className="section-head" style={{ paddingTop: 26 }}>
-        <div>
-          <h1>Mappa delle reputazioni</h1>
-          <p className="sub">L&apos;intero territorio italiano su cartografia MapTiler minimale, con l&apos;estero oscurato. La reputazione si legge a prima vista: regioni colorate nella vista Italia, province e poi la suddivisione in tutti i comuni d&apos;Italia zoomando (confini ISTAT), e i pulsanti «Criterio» ricolorano il territorio per Servizi, Trasporti, Sicurezza, Verde e aria o Costi della vita. Punteggi aggregati: la mappa non rivela mai chi ha contribuito a un&apos;indagine né quando.</p>
-        </div>
-      </div>
-      <div className="map-wrap" style={{ position: "relative" }}>
-        <div className="map-toolbar">
-          <span className="small"><b>Vista:</b></span>
-          <button className={`chip chip-filter${mode !== "zone" ? " on" : ""}`} onClick={() => setMode("immobili")}>Immobili</button>
-          <button className={`chip chip-filter${mode === "zone" ? " on" : ""}`} onClick={() => setMode("zone")}>Solo aggregati di città</button>
-          <span className="spacer"></span>
-          <span className="small muted">Vista Italia: regioni per reputazione · zoom/città: province e poi tutti i comuni d&apos;Italia (confini ISTAT) · pulsanti «Criterio»: colora per singolo criterio · clicca una città, un comune o un punto per i dettagli · «Vista Italia» per tornare all&apos;insieme</span>
-        </div>
-        <MapViewport mode={mode} />
-        <MapLegend />
-      </div>
-      <Alert kind="info">
-        <b>Privacy sulla mappa.</b> Sulla mappa pubblica compaiono solo immobili (il cui indirizzo è di per sé pubblico) e valutazioni <em>aggrega te</em> di città e zone. Persone fisiche (proprietari, affittuari) e altri soggetti privati non vengono geolocalizzati, e dai punti sulla mappa non è possibile risalire all&apos;autore o alla data di un contributo. Le schede zona mostrano solo medie e conteggi, mai indagini individuali posizionate. Dove i dati sono troppo pochi per un aggregato sicuro, il valore viene soppresso.
-      </Alert>
-      <div className="grid grid-3 mt3">
-        {(data?.zones || []).map(z => (
-          <a className="card card-click" key={z.id} href={z.entityId ? `#/zona/${z.entityId}` : "#/mappa"}>
-            <h3>{z.name}</h3>
-            {z.aggregate ? (
-              <div className="score-line">
-                <Stars score={z.aggregate.mean} />
-                <span className="score-num">{fmt1(z.aggregate.mean)}<small>/10</small></span>
-                <span className="score-n">{z.aggregate.n} indagini</span>
-                {!z.aggregate.sufficient ? insuffChip(z.aggregate.n) : null}
-              </div>
-            ) : (
-              <p className="small muted mb0">{z.suppressed ? "Aggregati non pubblicati: troppo pochi dati per non risalire a persone." : "Nessuna indagine."}</p>
-            )}
-            <p className="small muted mb0">Sintesi della città: migliori 3 per categoria, filtri e indagini aggregate.</p>
-          </a>
-        ))}
-      </div>
-    </div>
-  );
+  return <MapExplorer />;
 }
 
 /* ---------- Classifiche ---------- */

@@ -1,0 +1,246 @@
+ZoomZoom — RIDISEGNO GRAFICO DELLA MAPPA (fase 1: solo veste e impaginazione)
+============================================================================
+Data: 13 dicembre 2026
+Perimetro: SOLO l'aspetto, come richiesto: grafica e impaginazione della
+mappa come nei riferimenti allegati (desktop a colonna, mobile a pieno
+schermo con pillola di ricerca + Filtri e scheda zona a tre stati).
+NON toccati: review-access.ts, autenticazione, moderazione, regole di
+creazione delle recensioni, schema Prisma (ZERO migrazioni, zero db:push).
+Nessuna nuova dipendenza. Nessuna città scritta nel codice.
+
+--------------------------------------------------------------------------
+1. COSA CAMBIA, IN SINTESI
+--------------------------------------------------------------------------
+MOBILE (fino a 768 px)
+  - Mappa a tutto schermo. In alto SOLO la pillola di ricerca (48 px) e il
+    pulsante Filtri (44 px) con il numero di filtri attivi: nient'altro
+    (header, footer e barra demo del sito non vengono montati su #/mappa).
+  - I filtri si aprono in un pannello a scorrimento laterale (con sfondo
+    opaco, chiusura con X/Escape/clic fuori, nota privacy e nota demo).
+  - Scheda zona in basso con TRE STATI (ridotta 17% · metà 50% · piena
+    92%): trascinabile con il dito e usabile da tastiera (frecce su/giù,
+    Home/End, Escape chiude). Contenuto: nome zona, voto nel riquadro
+    colorato, N esperienze · M verificate, riga di chip scorrevole
+    (Tutti, Servizi, Trasporti, Sicurezza, Verde e aria, Costi), cinque
+    righe di confronto per indicatore con due barre sottili affiancate —
+    blu = Copertura entro 500 m, arancio = Qualità percepita — con il
+    valore numerico sopra OGNI barra (il colore non è mai l'unico segnale).
+    Didascalia: «Copertura entro 500 m (blu) · Qualità percepita nel
+    quartiere (arancio)». Bottone «Controlla la quotazione OMI ufficiale
+    di questa zona» (link esterno all'Agenzia delle Entrate, nuova scheda).
+  - Legenda piccola («Qualità bassa → alta» + «Pochi dati» in grigio) e
+    pulsante posizione (44 px, aria-label) a destra: entrambi ancorati
+    SEMPRE sopra la scheda, si spostano con lei. Attribuzione
+    «© OpenStreetMap contributors» sempre leggibile, sopra la scheda.
+  - Safe area di iPhone rispettate: env(safe-area-inset-*) in alto (barra),
+    nei pannelli e in fondo alla scheda.
+  - Pulsanti di zoom nascosti su mobile (pinch e tastiera): in alto
+    restano solo ricerca e Filtri.
+
+DESKTOP (oltre 768 px)
+  - Colonna sinistra di 380 px: logo, pillola di ricerca, «Colora la mappa
+    per» con i chip degli indicatori, «Altri filtri» a comparsa con
+    conteggio degli attivi, elenco zone sincronizzato (bottone → volo +
+    scheda), scheda zona in fondo. La colonna scorre come UN UNICO flusso
+    (niente barre di scorrimento annidate); quando si sceglie una zona la
+    scheda viene portata in vista automaticamente.
+  - La mappa occupa tutto il resto della finestra; zoom in alto a destra
+    (MapLibre), «Vista Italia» e pulsante posizione sotto lo zoom; legenda
+    in basso a sinistra (sopra la scala chilometrica); attribuzione visibile.
+
+COLORI E DATI
+  - Scala blu-arancio: basso #D9722B · #F2B27C · #8DB1DA · alto #2F6DB5;
+    grigio #C8CDD3 per le zone del catalogo sotto la soglia mapMinAggregate
+    («Pochi dati»); i comuni fuori catalogo restano neutri. La scala vale
+    per coropleti (regioni → province → comuni), aree città e legenda.
+    Le stelle e i badge fuori mappa mantengono la scala verde/gialla/rossa
+    di sempre (scoreBandColor, per contrasto sui testi).
+  - Un chip = la mappa si colora con la qualità percepita DI QUEL
+    criterio; «Tutti» = reputazione complessiva. Selezione SINGOLA: la
+    multi-selezione dei criteri (media ponderata) è stata tolta — era un
+    ridondanza che nessuno chiedeva.
+  - Punti immobile: pallini BIANCHI con bordo blu notte, come nei
+    riferimenti; il punteggio si legge nel popup, non dal colore.
+  - Comune selezionato: contorno scuro spesso sul poligono comunale.
+  - Nella variante a pieno schermo, al livello comunale i cerchi
+    indicativi delle città lasciano il posto ai veri confini ISTAT.
+  - Copertura entro 500 m: in questa fase SOLO GRAFICA è un DATO
+    DIMOSTRATIVO deterministico (stesso valore per zona+indicatore),
+    marcato con il badge «dato dimostrativo». Per Sicurezza e Costi la
+    copertura NON ESISTE PER SCELTA: si mostra solo la barra arancio con
+    «dato non disponibile» al posto della blu. null non produce MAI una
+    barra a zero. Il contratto dati reale (importazione OpenStreetMap e
+    ISTAT, endpoint del contesto zona) resta per la fase successiva: il
+    modulo di generazione è isolato in src/lib/coverage-demo.ts e sarà
+    sostituito senza toccare la UI.
+  - OMI: NESSUN dato importato o mostrato. Solo il bottone che apre il
+    servizio ufficiale dell'Agenzia delle Entrate in una nuova scheda,
+    nella scheda zona della mappa, nella scheda zona del sito e nella
+    scheda immobile.
+  - Non esistono modalità «Scarto» né selettori tra copertura e qualità.
+
+FILTRI (tutti VISIVI e tutti VERAI, niente controlli finti)
+  - Natura dell'esperienza: etichette dal catalogo DB (categoria
+    immobile), nessun valore cablato.
+  - Tipologia: tipologie dichiarate presenti tra i punti immobile
+    (subtitle), derivate dai dati.
+  - Punteggio minimo e Indagini almeno: stepper da 44 px.
+  - Solo verificate: schede con almeno un'indagine verificata.
+  - I filtri agiscono sui PUNTI IMMOBILE e sull'elenco, MAI sugli
+    aggregati di città/regione: le regole di privacy restano intatte
+    (solo immobili come punti, aggregati con soglia e soppressione,
+    nessuna persona geolocalizzata, nessun autore o data dal client).
+  - Contatore attivi sul bottone Filtri (mobile) e su «Altri filtri»
+    (desktop); «Azzera filtri» quando ce n'è almeno uno.
+
+PRESTAZIONI / CONFIG
+  - URL dei tile configurabile con NEXT_PUBLIC_MAP_TILE_URL (schema
+    {z}/{x}/{y}); catena: variabile d'ambiente → stile vettoriale MapTiler
+    (se NEXT_PUBLIC_MAPTILER_KEY) → tile pubblici OpenStreetMap.
+    Attribuzione «© OpenStreetMap contributors» sempre visibile
+    (attribuzione non compatta).
+  - next.config.ts: devIndicators disattivato (il cerchietto «N» dello
+    sviluppo di Next.js copriva i contenuti in basso a sinistra sulla
+    mappa ridisegnata; in produzione non esiste, ma così anche le
+    anteprime di sviluppo restano fedeli).
+
+--------------------------------------------------------------------------
+2. FILE PER FILE
+--------------------------------------------------------------------------
+  src/lib/map-criteria.ts                  MAP_SCALE + mapQualityColor
+                                           (scala blu-arancio della mappa);
+                                           scoreBandColor invariato per i
+                                           testi; etichetta corta «Costi»
+  src/lib/coverage-demo.ts                 NUOVO: generatore dimostrativo
+                                           della copertura (deterministico,
+                                           null per sicurezza/costi, isDemo,
+                                           raggio/fonte/licenza dichiarati).
+                                           Fase 2: sostituito dall'endpoint
+                                           del contesto zona
+  src/app/api/public/map/route.ts          campi aggregativi MINIMI e
+                                           additivi: zones[].verifiedN
+                                           (stessa base e soppressione di
+                                           place) e markers[].verifiedN /
+                                           kinds / subtitle per i filtri.
+                                           Nessun campo riservato, nessun
+                                           dato OMI. (Unica modifica al
+                                           server di questa consegna.)
+  src/components/map.tsx                   variante embed|explorer; chip a
+                                           selezione singola; punti bianchi;
+                                           evidenza del comune selezionato;
+                                           popup regione/provincia
+                                           (explorer); niente pin/aree al
+                                           livello comunale (explorer);
+                                           tile da env; attribuzione estesa;
+                                           apiRef (focusZone, italyView,
+                                           locate, flyTo); dati condivisi
+                                           con il contenitore
+  src/components/zone-sheet.tsx            NUOVO: scheda zona a tre stati
+                                           (trascino + tastiera), chip,
+                                           righe indicatore con valori sopra
+                                           le barre, «Poche esperienze»,
+                                           «dato non disponibile», OMI
+  src/components/map-explorer.tsx          NUOVO: impaginazione completa
+                                           (colonna desktop, topbar+pannello
+                                           mobile, elenco sincronizzato,
+                                           legenda mini, comandi, safe area)
+  src/components/views/map-rankings-...    MapView ospita l'esploratore;
+                                           classifiche e pagine categoria
+                                           intatte
+  src/components/views/entity-zone.tsx     bottone OMI nella scheda immobile
+                                           e nella scheda zona del sito
+  src/app/page.tsx                         su #/mappa la shell del sito
+                                           (barra demo, header, footer) non
+                                           viene montata; CookieBanner e
+                                           toast restano
+  src/app/globals.css                      blocco «mapx»: colonna, pillola,
+                                           pannello filtri, scheda, barre,
+                                           legenda mini, bersagli ≥ 44 px,
+                                           focus visibile, contrasto ≥ 4,5:1,
+                                           safe area, riduzione animazioni
+  next.config.ts                           devIndicators: false
+  scripts di collaudo (nel pacchetto)       test-mappa-ridisegnata.cjs,
+                                           shot-mappa-ridisegnata.cjs
+
+--------------------------------------------------------------------------
+3. REGOLE DATI RISPETTATE (verificate nel collaudo)
+--------------------------------------------------------------------------
+  - Con null NESSUNA barra a zero: «dato non disponibile» senza traccia
+    della barra; sotto la soglia di esperienze «Poche esperienze».
+  - Nessun dato OMI nel database né nel payload né nella UI.
+  - Nessun testo riservato al client: payload mappa verificato senza
+    email/nickname/userId/author/ip.
+  - verifiedN del comune pubblicato SOLO sopra la soglia mapMinAggregate
+    (soppressione selettiva identica a quella degli aggregati).
+  - Le persone fisiche non compaiono mai tra i punti; i filtri non
+    toccano gli aggregati.
+
+--------------------------------------------------------------------------
+4. COLLUDO
+--------------------------------------------------------------------------
+  - scripts/test-mappa-ridisegnata.cjs: 73 CONTROLLI DOM/contratto su
+    375×812 e 1280×720, esito 73/73 (più riesecuzioni consecutive).
+    Copre: shell assente, barra in alto con solo ricerca+Filtri, zoom
+    nascosto su mobile, nessuno scroll orizzontale, pannello filtri e
+    contatore, scheda nei tre stati da tastiera E da trascinamento, mappa
+    ≥ 60% con scheda ridotta (83%), chip completi, cinque righe per
+    indicatore, Sicurezza e Costi senza copertura, nessuna barra a zero,
+    didascalia, badge dimostrativo, OMI (href + _blank), legenda sopra la
+    scheda, colonna 380 px, zoom in alto a destra, legenda in basso a
+    sinistra, attribuzione visibile, elenco sincronizzato, selezione
+    singola dei chip, campi API e privacy.
+  - Controllo visivo automatico delle 8 anteprime (modello visivo) + verifica
+    dei pixel (tinta blu/arancio del comune, barre visibili e proporzionate).
+  - Corretti in itinere: CSS non ricaricato dal server di sviluppo
+    (riavvio), colonna desktop con doppio scorrimento (portata a flusso
+    unico) e scheda non portata in vista (scrollIntoView), cerchi indicativi
+    sovrapposti ai poligoni (rimossi al livello comunale), indicatore di
+    sviluppo Next.js sopra i contenuti (devIndicators off).
+  - tests/api.test.ts (17 storici) richiede demo-credentials.json che non
+    esiste in questo ambiente: eseguila sul tuo come sempre. Nessuna rotta
+    esistente è stata modificata se non con campi additivi.
+  - Typecheck: 15 errori di base invariati (nessuno nei file toccati).
+  - Build di produzione: ok.
+
+--------------------------------------------------------------------------
+5. INSTALLAZIONE
+--------------------------------------------------------------------------
+Nessuna azione sul database. Nessuna nuova variabile d'ambiente OBBLIGATORIA
+(OPZIONALE: NEXT_PUBLIC_MAP_TILE_URL per un provider di tile commerciale).
+
+  # opzione A — copia (consigliata)
+  Copy-Item -Force -Recurse "pacchetto\src\*" "src\"
+  Copy-Item -Force "pacchetto\next.config.ts" ".\"
+
+  # opzione B — patch
+  git apply percorso\zoomzoom-mappa-ridisegnata.patch
+
+  poi:
+  git add -A
+  git commit -m "mappa: ridisegno grafico (colonna desktop, mobile pieno schermo, scheda zona a tre stati, scala blu-arancio)"
+  git push
+
+--------------------------------------------------------------------------
+6. CRITERI DI ACCETTAZIONE (dal prompt) — ESITO
+--------------------------------------------------------------------------
+  - A 375 px in alto compaiono solo ricerca e Filtri          VERIFICATO
+  - Mappa ≥ 60% dello schermo con la scheda ridotta           VERIFICATO (83%)
+  - Nessun dato OMI nel database                              VERIFICATO
+  - Con null non compaiono barre a zero                       VERIFICATO
+  - Nessun testo riservato al client                          VERIFICATO
+  - Vista elenco sincronizzata, uso da tastiera, aria-label,
+    contrasto ≥ 4,5:1, bersagli ≥ 44 px, colore mai unico
+    segnale                                                    VERIFICATO
+  - URL tile configurabile, attribuzione sempre visibile       VERIFICATO
+  - Stati della scheda, screenshot 375×812 e 1280×720          VERIFICATO (8 png)
+
+--------------------------------------------------------------------------
+7. COSA RESTA PER LA FASE DATI (prossimo intervento, nessuna sorpresa)
+--------------------------------------------------------------------------
+  - Endpoint pubblico del contesto zona (copertura con fonte/data/licenza,
+    qualità percepita con N e quota verificate) al posto di coverage-demo.
+  - Importazione reale OpenStreetMap/ISTAT della copertura entro 500 m.
+  - Caricamento dei punti per area visibile (bbox) e semplificazione dei
+    poligoni (prestazioni).
+Il contratto UI è già disegnato per quei dati: la sostituzione non tocca
+l'impaginazione.

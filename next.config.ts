@@ -7,6 +7,10 @@ const nextConfig: NextConfig = {
     ignoreBuildErrors: true,
   },
   reactStrictMode: false,
+  // indicatore di sviluppo (cerchio con «N» in basso a sinistra) disattivato:
+  // copriva i contenuti in fondo alla pagina sulla mappa ridisegnata e non
+  // esiste in produzione; le anteprime di collaudo restano fedeli
+  devIndicators: false,
 };
 
 export default nextConfig;

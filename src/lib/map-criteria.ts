@@ -12,7 +12,30 @@
  *  chiave del criterio → [media arrotondata ai decimi, numero di voti]. */
 export type CritMap = Record<string, [number, number]>;
 
-/** Colore per fascia di punteggio (stessa scala di pin, punti e legenda):
+/** Scala della MAPPA delle reputazioni (ridisegno 2026): blu-arancio, come
+ *  nei riferimenti grafici — bassa qualità arancio scuro, alta qualità blu
+ *  pieno. Le fasce: 0–4 #D9722B · 4–6 #F2B27C · 6–8 #8DB1DA · 8–10 #2F6DB5.
+ *  Il grigio #C8CDD3 è riservato alle zone del catalogo sotto la soglia
+ *  mapMinAggregate ("Pochi dati"); i comuni fuori catalogo restano neutri. */
+export const MAP_SCALE = {
+  low: "#D9722B",
+  midLow: "#F2B27C",
+  midHigh: "#8DB1DA",
+  high: "#2F6DB5",
+  few: "#C8CDD3",
+} as const;
+
+/** Colore di un valore della mappa sulla scala blu-arancio.
+ *  v == null → "Pochi dati" (grigio chiaro). */
+export function mapQualityColor(v: number | null): string {
+  if (v == null) return MAP_SCALE.few;
+  if (v >= 8) return MAP_SCALE.high;
+  if (v >= 6) return MAP_SCALE.midHigh;
+  if (v >= 4) return MAP_SCALE.midLow;
+  return MAP_SCALE.low;
+}
+
+/** Colore per fascia di punteggio (stelle, badge e testi fuori mappa):
  *  8–10 verde, 6–8 giallo, 4–6 arancio, 0–4 rosso, senza dati grigio. */
 export function scoreBandColor(v: number | null): string {
   if (v == null) return "#9AA4AE";
@@ -60,7 +83,7 @@ const CRIT_SHORT: Record<string, string> = {
   trasporti: "Trasporti",
   sicurezza: "Sicurezza",
   verde: "Verde e aria",
-  costi: "Costi della vita",
+  costi: "Costi",
 };
 
 export function criterionShortLabel(key: string, fullLabel: string): string {

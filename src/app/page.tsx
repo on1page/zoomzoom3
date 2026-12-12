@@ -72,14 +72,23 @@ function Router() {
 }
 
 function Shell() {
+  const route = useHashRoute();
+  // la mappa ridisegnata è un'applicazione a pieno schermo: su #/mappa la
+  // shell del sito (barra demo, header, footer) lascia tutto lo schermo
+  // alla mappa; il logo e le note stanno nella colonna dei comandi
+  const fullscreenMap = route.segs[0] === "mappa";
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
-      <DemoBar />
-      <Header />
-      <div style={{ flex: 1 }}>
+      {fullscreenMap ? null : (
+        <>
+          <DemoBar />
+          <Header />
+        </>
+      )}
+      <div style={{ flex: 1, display: fullscreenMap ? "block" : undefined }}>
         <Router />
       </div>
-      <Footer />
+      {fullscreenMap ? null : <Footer />}
       <CookieBanner />
       <Toasts />
     </div>

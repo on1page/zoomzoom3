@@ -9,12 +9,7 @@
 //    provincia (media ponderata di TUTTE le recensioni pubbliche delle
 //    schede pubblicate collocate in zone di quella regione/provincia);
 //  - zones[].place: reputazione aggregata del comune (stessa base: tutte
-//    le schede della zona), usata per colorare il poligono comunale;
-//    zones[].placeCount = numero di recensioni totali della zona, pubblico
-//    anche sotto soglia (il conteggio non è un dato privato: le recensioni
-//    sono pubbliche) e serve a mostrare "in attesa di N recensioni";
-//  - admin.provincesPending: province con recensioni ma sotto soglia, allo
-//    stesso scopo (contorno tratteggiato + messaggio, niente media)
+//    le schede della zona), usata per colorare il poligono comunale.
 // FILTRI PER CRITERIO (dalla mappa si può colorare il territorio in
 // funzione dei criteri della categoria "zone"):
 //  - criteriaList: i criteri attivi del catalogo [{key,label}];
@@ -25,6 +20,12 @@
 //    complessivo e quello per criterio possono contare recensioni diverse.
 //  Soppressione selettiva come per gli altri aggregati: sotto la soglia
 //  mapMinAggregate non si pubblica nessun valore.
+// CAMPI AGGIUNTIVI PER IL RIDISEGNO GRAFICO DELLA MAPPA (tutti aggregati,
+//  mai individuali): zones[].verifiedN (recensioni verificate del comune,
+//  stessa base dell'aggregato place, soppresso sotto soglia) e
+//  markers[].verifiedN / kinds / subtitle (conteggio verificati, nature
+//  delle esperienze collegate — etichette dal DB, nessun valore cablato —
+//  e tipologia dichiarata della scheda immobile) per i filtri visivi.
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSettings } from "@/lib/server/settings";
@@ -100,6 +101,40 @@ export async function GET() {
       const n = s._count._all;
       if (!zid || mean == null || !n) continue;
       pushAgg(perZone, zid, mean, n);
+    }
+
+    // --- conteggi di recensioni VERIFICATE per scheda: servono alla riga
+    // «N verificate» della nuova scheda zona e al filtro visivo «solo
+    // verificate» sui punti immobile. Solo conteggi aggregati.
+    const verifiedRows = await db.review.groupBy({
+      by: ["entityId", "verified"],
+      _count: { _all: true },
+      where: { status: "published" },
+    });
+    const entVerifiedN = new Map<string, number>();
+    for (const r of verifiedRows) {
+      if (r.verified) entVerifiedN.set(r.entityId, r._count._all);
+    }
+    // totale verificato per COMUNE (stessa base dell'aggregato place)
+    const zoneVerifiedN = new Map<string, number>();
+    for (const e of zonedEnts) {
+      const v = entVerifiedN.get(e.id);
+      const zid = e.zoneId;
+      if (v && zid) zoneVerifiedN.set(zid, (zoneVerifiedN.get(zid) || 0) + v);
+    }
+    // nature delle esperienze collegate alle recensioni degli IMMOBILI:
+    // etichette che arrivano dal catalogo (DB), mai scritte nel codice
+    const kindRows = await db.review.findMany({
+      where: { status: "published", entity: { categoryId: "immobile" } },
+      select: { entityId: true, experience: { select: { kind: true } } },
+    });
+    const entKinds = new Map<string, Set<string>>();
+    for (const r of kindRows) {
+      const k = r.experience?.kind;
+      if (!k) continue;
+      let s = entKinds.get(r.entityId);
+      if (!s) { s = new Set(); entKinds.set(r.entityId, s); }
+      s.add(k);
     }
     const perRegion = new Map<string, Agg>();
     const perProvince = new Map<string, Agg>();
@@ -182,10 +217,10 @@ export async function GET() {
       lat: number; lng: number; radiusM: number;
       aggregate: { mean: number; n: number; sufficient: boolean } | null;
       place: { mean: number; n: number; criteria?: CritMap } | null;
-      // recensioni totali della zona, anche sotto soglia (per "in attesa")
-      placeCount: number;
       // voti per criterio della SCHEDA CITTÀ (pin e chip sulla mappa)
       crit?: CritMap;
+      // recensioni verificate del comune: stesse base e soppressione di place
+      verifiedN: number;
       suppressed: boolean; entityId: string | null;
     }> = [];
     for (const z of zones) {
@@ -194,6 +229,7 @@ export async function GET() {
       // Soppressione selettiva: sotto la soglia minima non si pubblicano aggregati
       const showAggregate = st != null && st.n >= settings.mapMinAggregate;
       const place = perZone.get(z.id);
+      const placePublished = !!(place && place.n >= settings.mapMinAggregate);
       const placeCrit = critOut(critZone.get(z.id), settings.mapMinAggregate);
       zoneData.push({
         id: z.id, name: z.name,
@@ -204,15 +240,15 @@ export async function GET() {
           ? { mean: Math.round(st!.mean! * 10) / 10, n: st!.n, sufficient: st!.sufficient }
           : null,
         suppressed: st != null && !showAggregate,
+        // conteggio verificati del comune: pubblicato solo quando l'aggregato
+        // place è sopra soglia (stessa soppressione selettiva)
+        verifiedN: placePublished ? (zoneVerifiedN.get(z.id) || 0) : 0,
         // reputazione del COMUNE: tutte le schede della zona (immobili,
         // zona, agenzie, ditte…), con la stessa soglia di soppressione;
         // criteria = voti per criterio espressi dalle recensioni della zona
-        place: place && place.n >= settings.mapMinAggregate
-          ? { mean: Math.round((place.sum / place.n) * 10) / 10, n: place.n, ...(placeCrit ? { criteria: placeCrit } : {}) }
+        place: placePublished
+          ? { mean: Math.round((place!.sum / place!.n) * 10) / 10, n: place!.n, ...(placeCrit ? { criteria: placeCrit } : {}) }
           : null,
-        // conteggio grezzo sempre pubblico: serve al livello "in attesa"
-        // (comuni con recensioni ancora sotto la soglia di soppressione)
-        placeCount: place ? place.n : 0,
         crit: zEnt ? critOut(critSheet.get(zEnt.id), settings.mapMinAggregate) : undefined,
         entityId: zEnt?.id || null,
       });
@@ -221,6 +257,9 @@ export async function GET() {
     const markers: Array<{
       id: string; name: string; lat: number; lng: number; zoneId: string | null;
       mean: number | null; n: number; isDemo: boolean;
+      verifiedN: number;        // recensioni verificate del punto
+      kinds: string[];          // nature di esperienza collegate (dal DB)
+      subtitle: string | null;  // tipologia dichiarata della scheda
     }> = [];
     for (const e of immob) {
       const st = await statsForEntity(e.id, settings.minReviews);
@@ -228,6 +267,9 @@ export async function GET() {
         id: e.id, name: e.name, lat: e.geoLat!, lng: e.geoLng!, zoneId: e.zoneId,
         mean: st.mean == null ? null : Math.round(st.mean * 10) / 10,
         n: st.n, isDemo: e.isDemo,
+        verifiedN: entVerifiedN.get(e.id) || 0,
+        kinds: [...(entKinds.get(e.id) || [])].sort(),
+        subtitle: e.subtitle || null,
       });
     }
 
@@ -242,12 +284,6 @@ export async function GET() {
       admin: {
         regions: rowsOut(perRegion, critRegion, settings.mapMinAggregate),
         provinces: rowsOut(perProvince, critProvince, settings.mapMinAggregate),
-        // province con recensioni ma sotto soglia: contorno tratteggiato e
-        // messaggio "in attesa", nessun valore pubblicato
-        provincesPending: [...perProvince.entries()]
-          .filter(([, a]) => a.n > 0 && a.n < settings.mapMinAggregate)
-          .map(([name, a]) => ({ name, n: a.n }))
-          .sort((a, b) => b.n - a.n),
       },
       thresholds: { mapMinAggregate: settings.mapMinAggregate, minReviews: settings.minReviews },
     });

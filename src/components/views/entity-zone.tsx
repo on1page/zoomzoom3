@@ -13,6 +13,7 @@ import { useApp } from "@/lib/client/store";
 import { api, fmt1, fmtInt, fmtMonthYear } from "@/lib/client/api";
 import { Alert, ChipCat, Crumbs, CriteriaBars, DemoChip, insuffChip, MethodNoteBox, Modal, ScoreLine, Stars, VerifBadge } from "../ui-kit";
 import { MapLegend, MapViewport } from "../map";
+import { OMI_URL } from "../zone-sheet";
 import { AdSlot } from "../chrome";
 import { iconSvg } from "../icons";
 import { ConsultantCard } from "./consulente";
@@ -403,6 +404,13 @@ export function EntityView({ id }: { id: string }) {
                 </div>
               ) : null}
             </div>
+            {/* quota ufficiale: SOLO il servizio dell'Agenzia delle Entrate,
+                in una nuova scheda. Nessun dato OMI importato o mostrato. */}
+            {ent.categoryId === "immobile" ? (
+              <p style={{ margin: "10px 0 14px" }}>
+                <a className="mapx-omi" href={OMI_URL} target="_blank" rel="noopener noreferrer">Controlla la quotazione OMI ufficiale di questa zona<span aria-hidden="true"> ↗</span></a>
+              </p>
+            ) : null}
             {data.consultant ? <ConsultantCard c={data.consultant} entityId={ent.id} /> : null}
             {/* condomini che amministra: il cerchio si chiude — la scheda
                 dell'amministratore raggruppa i condomini dichiarati da chi
@@ -748,6 +756,9 @@ export function ZoneView({ entityId }: { entityId: string }) {
               <a className="btn btn-ghost" href={`#/scheda/${entityId}`}>Tutte le indagini e i criteri della zona</a>{" "}
               <a className="btn btn-primary" href={`#/recensione?entity=${entityId}`}>Indaga questa zona</a>
             </div>
+            <p style={{ margin: "12px 0 0" }}>
+              <a className="mapx-omi" href={OMI_URL} target="_blank" rel="noopener noreferrer">Controlla la quotazione OMI ufficiale di questa zona<span aria-hidden="true"> ↗</span></a>
+            </p>
           </div>
           <aside>
             <div className="map-wrap mb2">
