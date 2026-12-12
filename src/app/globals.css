@@ -528,6 +528,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .mapx-bar-qua > span { background: #D9722B; }
 .mapx-row-none { flex: 1; font: 400 .72rem var(--font-sans); color: var(--ink-soft); }
 .mapx-caption { margin: 10px 0 0; font-size: .68rem; color: var(--ink-soft); }
+.mapx-cov-src { margin: 4px 0 0; font-size: .62rem; line-height: 1.45; color: var(--ink-soft); opacity: .92; }
 .mapx-sheet-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .mapx-few { margin-top: 10px; padding: 12px; border: 1px dashed #C8CDD3; border-radius: 12px; background: var(--paper); font-size: .82rem; color: var(--ink-soft); }
 .mapx-few p { margin: 0 0 10px; }

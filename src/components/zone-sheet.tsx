@@ -10,27 +10,36 @@
 // DESKTOP: lo stesso contenuto in versione «pannello» sta in fondo alla
 // colonna sinistra (380 px), senza handle: scorre dentro la colonna.
 //
-// REGOLE DEI DATI (già stabilite, applicate qui):
+// REGOLE DEI DATI (applicate qui, dati reali dall'endpoint del contesto zona):
 //  - il voto del riquadro è l'aggregato del COMUNE (zone.place), con la
 //    soglia di soppressione: sotto soglia «Poche esperienze», mai zero;
 //  - «N esperienze · M verificate» = recensioni pubblicate nel comune e
 //    loro verificate (conteggi aggregati, soppressi sotto soglia);
 //  - per ogni indicatore: barra ARANCIO = qualità percepita (voti dei
-//    criteri, stessa soglia), barra BLU = copertura entro 500 m — in questa
-//    fase DATO DIMOSTRATIVO marcato con badge e null dove non è prevista
-//    (Sicurezza e Costi: si mostra solo la qualità percepita);
+//    criteri, stessa soglia), barra BLU = copertura dei servizi entro
+//    500 m dal centro, DATO REALE OpenStreetMap dall'endpoint
+//    /api/public/zone-context (importazione Overpass con cache nel DB);
+//    il badge «dato dimostrativo» compare solo per i valori marcati isDemo;
+//    Sicurezza e Costi non hanno copertura per scelta: si mostra solo la
+//    qualità percepita;
 //  - null mostra «dato non disponibile», MAI una barra a zero;
+//  - fonte, data e licenza della copertura sono sempre dichiarati;
 //  - niente dati OMI: solo il bottone che apre il servizio ufficiale
 //    dell'Agenzia delle Entrate in una nuova scheda.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fmt1 } from "@/lib/client/api";
-import { criterionShortLabel, mapQualityColor, MAP_SCALE } from "@/lib/map-criteria";
-import { demoCoverage } from "@/lib/coverage-demo";
+import { api, fmt1, fmtMonthYear } from "@/lib/client/api";
+import { criterionShortLabel, mapQualityColor, MAP_SCALE, type ZoneCoveragePayload } from "@/lib/map-criteria";
 import type { ZoneRow } from "./map";
 
 export const OMI_URL = "https://www.agenziaentrate.gov.it/portale/schede/fabbricatiterreni/omi/banche-dati/quotazioni-immobiliari";
 
 export type SheetState = "collapsed" | "half" | "full";
+
+/** Contesto zona (copertura reale dei servizi) — risposta dell'endpoint. */
+type ZoneCtx = { coverage: Record<string, ZoneCoveragePayload>; imported: boolean };
+// contesto già scaricato in questa sessione: si mostra senza rifare la
+// richiesta finché la scheda resta aperta (cache di sessione per zona)
+const ctxCache = new Map<string, ZoneCtx>();
 
 // altezze dei tre stati come frazione dell'altezza della finestra
 const STATE_H: Record<SheetState, number> = { collapsed: 0.17, half: 0.5, full: 0.92 };
@@ -64,6 +73,30 @@ export function ZoneSheet({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+
+  /* ---- contesto zona: copertura reale dei servizi dall'endpoint pubblico
+     (importazione OpenStreetMap con cache nel DB), con cache di sessione
+     per non ripetere la richiesta a ogni apertura della stessa zona ---- */
+  const [ctx, setCtx] = useState<ZoneCtx | null>(ctxCache.get(zone.id) ?? null);
+  const [ctxLoading, setCtxLoading] = useState(!ctxCache.has(zone.id));
+  useEffect(() => {
+    let alive = true;
+    const cached = ctxCache.get(zone.id);
+    if (cached) { setCtx(cached); setCtxLoading(false); return; }
+    setCtxLoading(true);
+    void api<ZoneCtx>(`/api/public/zone-context?zone=${encodeURIComponent(zone.id)}`).then(res => {
+      if (!alive) return;
+      setCtxLoading(false);
+      if (!res.ok) return; // la copertura resta «dato non disponibile", MAI inventata
+      const val: ZoneCtx = {
+        coverage: ((res as { coverage?: Record<string, ZoneCoveragePayload> }).coverage) ?? {},
+        imported: !!(res as { imported?: boolean }).imported,
+      };
+      ctxCache.set(zone.id, val);
+      setCtx(val);
+    });
+    return () => { alive = false; };
+  }, [zone.id]);
 
   const setH = useCallback((s: SheetState) => onStateChange?.(s), [onStateChange]);
 
@@ -120,9 +153,22 @@ export function ZoneSheet({
   const ink = color === MAP_SCALE.high || color === MAP_SCALE.low ? "#FFFFFF" : "#14212E";
   const rows = criteriaList.map(c => {
     const q = place?.criteria?.[c.key] as [number, number] | undefined;
-    const cov = demoCoverage(zone.id, c.key);
+    const cov = ctx?.coverage?.[c.key] ?? null;
     return { key: c.key, label: criterionShortLabel(c.key, c.label), full: c.label, quality: q ?? null, cov };
   });
+
+  // riga della fonte della copertura: raggio, fonte, data e licenza sempre
+  // dichiarate — tutte le coperture della zona condividono fonte, licenza e
+  // data perché arrivano dalla stessa importazione OpenStreetMap
+  const covSample = ctx
+    ? Object.values(ctx.coverage).find(c => c && c.license !== "—") ?? null
+    : null;
+  const covSourceRow = covSample
+    ? `Copertura dei servizi entro ${covSample.radiusM} m dal centro · ${covSample.source}${covSample.date ? ` · aggiornata ${fmtMonthYear(covSample.date)}` : ""} · ${covSample.license}`
+    : null;
+  // nota esplicita dell'endpoint (es. «importazione non riuscita»): dichiarata,
+  // MAI un valore di fantasia al posto del dato mancante
+  const ctxNote = ctx ? (Object.values(ctx.coverage).find(c => c?.note)?.note ?? null) : null;
 
   return (
     <div
@@ -204,23 +250,32 @@ export function ZoneSheet({
                 sopra, barra sotto — così ciascun numero sta sopra la SUA
                 barra (blu = copertura, arancio = qualità percepita) */}
             <ul className="mapx-rows">
-              {rows.map(r => (
+              {rows.map(r => {
+                const covVal = r.cov?.value ?? null;
+                const covDemo = !!r.cov?.isDemo;
+                const covNote = covVal == null && ctxLoading
+                  ? "copertura in arrivo…"
+                  : "dato non disponibile";
+                return (
                 <li key={r.key} className="mapx-row">
                   <span className="mapx-row-lab" title={r.full}>{r.label}</span>
-                  {r.quality == null && r.cov.value == null ? (
-                    <span className="mapx-row-none">dato non disponibile</span>
+                  {r.quality == null && covVal == null ? (
+                    <span className="mapx-row-none">{covNote}</span>
                   ) : (
                     <span className="mapx-bars">
                       <span className="mapx-barcol">
-                        {r.cov.value == null ? (
-                          <span className="mapx-val-none">dato non disponibile</span>
+                        {covVal == null ? (
+                          <span className="mapx-val-none">{covNote}</span>
                         ) : (
-                          <span className="mapx-val-top"><span className="mapx-val-cov">{r.cov.value}%</span><span className="badge-demo">dato dimostrativo</span></span>
+                          <span className="mapx-val-top">
+                            <span className="mapx-val-cov">{covVal}%</span>
+                            {covDemo ? <span className="badge-demo">dato dimostrativo</span> : null}
+                          </span>
                         )}
-                        {r.cov.value == null ? null : (
+                        {covVal == null ? null : (
                           <span className="mapx-bar mapx-bar-cov" role="img"
-                            aria-label={`Copertura ${r.label} entro 500 metri: ${r.cov.value} per cento (dato dimostrativo)`}>
-                            <span style={{ width: `${r.cov.value}%` }}></span>
+                            aria-label={`Copertura ${r.label} entro ${r.cov!.radiusM} metri: ${covVal} per cento${covDemo ? " (dato dimostrativo)" : ""}`}>
+                            <span style={{ width: `${covVal}%` }}></span>
                           </span>
                         )}
                       </span>
@@ -240,9 +295,15 @@ export function ZoneSheet({
                     </span>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
             <p className="mapx-caption">Copertura entro 500 m (blu) · Qualità percepita nel quartiere (arancio)</p>
+            {/* fonte, data e licenza della copertura: sempre dichiarate — è
+                il contratto dell'endpoint del contesto zona */}
+            {ctx && covSourceRow ? (
+              <p className="mapx-cov-src">{covSourceRow}{ctxNote ? ` — ${ctxNote}` : ""}</p>
+            ) : null}
 
             <div className="mapx-sheet-links">
               {zone.entityId ? <a className="btn btn-ghost btn-sm" href={`#/zona/${zone.entityId}`}>Apri la scheda della città</a> : null}

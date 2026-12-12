@@ -4,6 +4,16 @@
 //  - zone solo con aggregati (media, conteggio) e soglia minima;
 //  - persone fisiche MAI geolocalizzate;
 //  - nessun dato di autore, email o date sulle recensioni.
+// CARICAMENTO DEI PUNTI PER AREA VISIBILE (ridisegno della mappa):
+//  - con ?bbox=ovest,sud,est,nord la risposta porta SOLO i punti immobile
+//    dentro l'area (con margine del 25% per i punti che entrano in vista
+//    durante lo spostamento) fino a un tetto di 800: la mappa li chiede a
+//    ogni spostamento e li accumula lato client;
+//  - senza bbox la risposta NON porta punti (markers: []): il peso resta
+//    costante al crescere del catalogo; zone, aggregati del territorio e
+//    criteri viaggiano sempre interi, servono a coropleti, elenco e filtri;
+//  - tipos = tipologie dichiarate distinte degli immobili pubblicati: il
+//    pannello dei filtri non dipende più dai punti già caricati.
 // Aggregati del territorio (coropleti della mappa delle reputazioni):
 //  - admin.regions / admin.provinces: reputazione aggregata per regione e
 //    provincia (media ponderata di TUTTE le recensioni pubbliche delle
@@ -26,7 +36,7 @@
 //  markers[].verifiedN / kinds / subtitle (conteggio verificati, nature
 //  delle esperienze collegate — etichette dal DB, nessun valore cablato —
 //  e tipologia dichiarata della scheda immobile) per i filtri visivi.
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSettings } from "@/lib/server/settings";
 import { getCategories } from "@/lib/server/categories";
@@ -70,14 +80,45 @@ function rowsOut(agg: Map<string, Agg>, crit: Map<string, Map<string, Agg>>, min
   });
 }
 
-export async function GET() {
+// CARICAMENTO PER AREA VISIBILE: margine del 25% intorno al bbox
+// richiesto (i punti appena fuori entrano in vista durante lo
+// spostamento senza una nuova richiesta immediata) e tetto di 800
+// punti per risposta — oltre, si pubblicano i più ricchi di recensioni.
+const BBOX_MARGIN = 0.25;
+const MARKERS_CAP = 800;
+
+/** bbox=ovest,sud,est,nord validato, oppure null. */
+function parseBbox(sp: URLSearchParams): [number, number, number, number] | null {
+  const raw = (sp.get("bbox") || "").split(",").map(v => Number(v));
+  if (raw.length !== 4 || raw.some(v => !Number.isFinite(v))) return null;
+  let [w, s, e, n] = raw;
+  if (w > e) [w, e] = [e, w];
+  if (s > n) [s, n] = [n, s];
+  if (e - w > 180) return null; // mezza Terra: equivalente a «tutti i punti», vietato dal contratto
+  w = Math.max(-180, Math.min(180, w)); e = Math.max(-180, Math.min(180, e));
+  s = Math.max(-90, Math.min(90, s)); n = Math.max(-90, Math.min(90, n));
+  const dw = (e - w) * BBOX_MARGIN, ds = (n - s) * BBOX_MARGIN;
+  return [w - dw, s - ds, e + dw, n + ds];
+}
+
+export async function GET(req: NextRequest) {
   try {
+    const bbox = parseBbox(req.nextUrl.searchParams);
     const settings = await getSettings();
     const zones = await db.zone.findMany({ orderBy: { name: "asc" } });
     const zoneEnts = await db.entity.findMany({ where: { categoryId: "zona", status: "published" } });
-    const immob = await db.entity.findMany({
-      where: { categoryId: "immobile", status: "published", geoLat: { not: null }, geoLng: { not: null } },
-    });
+    // punti immobile: SOLO dell'area visibile richiesta (?bbox=…). Senza bbox
+    // la risposta resta leggera (nessun punto): li chiede la mappa a ogni
+    // spostamento, il peso del payload non cresce col catalogo
+    const immob = bbox
+      ? await db.entity.findMany({
+          where: {
+            categoryId: "immobile", status: "published", geoLat: { not: null }, geoLng: { not: null },
+            geoLng: { gte: bbox[0], lte: bbox[2] },
+            geoLat: { gte: bbox[1], lte: bbox[3] },
+          },
+        })
+      : [];
 
     // --- reputazione del territorio: tutte le recensioni pubbliche delle
     // schede pubblicate collocate in una zona, aggregate per zona, poi per
@@ -271,7 +312,17 @@ export async function GET() {
         kinds: [...(entKinds.get(e.id) || [])].sort(),
         subtitle: e.subtitle || null,
       });
+      if (markers.length >= MARKERS_CAP) break; // tetto dichiarato: la mappa chiederà aree più piccole
     }
+
+    // tipologie dichiarate distinte degli immobili pubblicati: il pannello
+    // filtri mostra tutte le tipologie anche senza punti già caricati
+    const tipoRows = await db.entity.findMany({
+      where: { categoryId: "immobile", status: "published", subtitle: { not: null } },
+      select: { subtitle: true },
+      distinct: ["subtitle"],
+    });
+    const tipos = tipoRows.map(r => r.subtitle!).sort((a, b) => a.localeCompare(b));
 
     return NextResponse.json({
       ok: true,
@@ -279,6 +330,8 @@ export async function GET() {
       notice: "Mappa reale del territorio italiano (cartografia MapTiler/OpenStreetMap) con dati aggregati: dalla mappa non si risale a chi ha scritto una recensione né a quando.",
       zones: zoneData,
       markers,
+      // tipologie dichiarate per il pannello filtri (non dipendono dai punti caricati)
+      tipos,
       // criteri della categoria "zone" per i pulsanti di filtro della mappa
       criteriaList: zonaCriteria,
       admin: {

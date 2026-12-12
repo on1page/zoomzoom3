@@ -176,6 +176,38 @@ model Zone {
   // Consulenti con zona di esercizio qui e perizie richieste in questa zona
   consultantProfiles ConsultantProfile[]
   perizie            PeriziaRequest[]
+  // copertura reale dei servizi (importazione OpenStreetMap/Overpass) per
+  // la scheda zona: una riga per indicatore del catalogo con copertura prevista
+  coverages          ZoneCoverage[]
+}
+
+// Copertura dei servizi entro 500 m dal centro della zona — dato REALE di
+// OpenStreetMap (Overpass API), conteggi per categoria di servizio. Nessun
+// dato personale: solo punti di interesse pubblici; il centro è quello del
+// comune nel catalogo, mai la posizione di una persona. Importata on demand
+// al primo interessamento e rinfrescata dal cron quando stantia (30 giorni).
+model ZoneCoverage {
+  id        String   @id @default(cuid())
+  zoneId    String
+  // chiave del criterio del catalogo zone (es. "trasporti")
+  criterion String
+  // percentuale 0–100 di categorie di servizio presenti entro il raggio;
+  // null = importazione non riuscita (nessun valore inventato)
+  value     Int?
+  // raggio della copertura, fisso 500 m per il contratto della scheda zona
+  radiusM   Int      @default(500)
+  // numero di punti di interesse contati (trasparenza: la % sta sulle
+  // categorie PRESENTI, il conteggio assoluto dice quanto territorio c'è)
+  found     Int      @default(0)
+  // conteggio per categoria, es. {"farmacie": 3, "scuole": 2} — JSON
+  categoriesJson String @default("{}")
+  source    String   // dichiarazione della fonte (mostrata nella scheda)
+  license   String   // licenza del dato (ODbL per OSM)
+  fetchedAt DateTime @default(now())
+  zone      Zone     @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+
+  @@unique([zoneId, criterion])
+  @@index([fetchedAt])
 }
 
 model Entity {

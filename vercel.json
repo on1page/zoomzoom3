@@ -1,0 +1,16 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/utility",
+      "schedule": "17 3 * * *"
+    },
+    {
+      "path": "/api/cron/perizie",
+      "schedule": "43 3 * * *"
+    },
+    {
+      "path": "/api/cron/coverage",
+      "schedule": "7 4 * * *"
+    }
+  ]
+}

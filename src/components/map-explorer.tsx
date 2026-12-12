@@ -68,9 +68,11 @@ export function MapExplorer() {
   const thresholds = data?.thresholds ?? { mapMinAggregate: 3, minReviews: 3 };
   // nature di esperienza: etichette dal catalogo (DB), mai scritte nel codice
   const immoKinds = boot?.categories.find(c => c.id === "immobile")?.experienceKinds ?? [];
-  // tipologie dichiarate degli immobili presenti (dinamiche, dai dati)
+  // tipologie dichiarate degli immobili presenti: dall'ENDPOINT (distinct
+  // sul catalogo), così il pannello filtri non dipende dai punti già
+  // caricati per area visibile; per retrocompatibilità si deriva dai punti
   const tipos = useMemo(
-    () => [...new Set((data?.markers ?? []).map(m => m.subtitle).filter((s): s is string => !!s))].sort((a, b) => a.localeCompare(b)),
+    () => data?.tipos ?? [...new Set((data?.markers ?? []).map(m => m.subtitle).filter((s): s is string => !!s))].sort((a, b) => a.localeCompare(b)),
     [data],
   );
   // elenco sincronizzato: le zone del catalogo con aggregati pubblicati

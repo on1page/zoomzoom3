@@ -92,3 +92,22 @@ export function criterionShortLabel(key: string, fullLabel: string): string {
   const t = String(fullLabel || "").trim();
   return t.length <= 22 ? t : t.slice(0, 21) + "…";
 }
+
+/** Payload di COPERTURA di un indicatore per la scheda zona — il contratto
+ *  dati dell'endpoint del contesto zona (/api/public/zone-context):
+ *   - value: percentuale 0–100 di categorie di servizio presenti entro il
+ *     raggio (dato reale OpenStreetMap), null = «dato non disponibile»;
+ *   - radiusM: raggio della copertura (500 m nel contratto della scheda);
+ *   - source/date/license: fonte, data e licenza sempre dichiarate;
+ *   - isDemo: true solo per i valori dimostrativi (badge in scheda);
+ *   - note: dichiarazione facoltativa mostrata nella riga della fonte
+ *     (per esempio «importazione non riuscita», MAI un valore inventato). */
+export type ZoneCoveragePayload = {
+  value: number | null;
+  radiusM: number;
+  source: string;
+  date: string | null;
+  license: string;
+  isDemo: boolean;
+  note?: string;
+};

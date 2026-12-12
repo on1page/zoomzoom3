@@ -1,0 +1,98 @@
+AGGIORNAMENTO — mappa: contesto zona reale, maschera grigio scuro, punti per area visibile
+========================================================================================
+
+DESTINAZIONE: repo zoomzoom3 (ramo main). Sovrascrive/aggiunge i file elencati
+sotto. Azione successiva all'applicazione: `bun run db:push` (nuova tabella
+ZoneCoverage). Nessuna nuova dipendenza. Il modulo dimostrativo
+src/lib/coverage-demo.ts si ELIMINA (sostituito dall'endpoint reale).
+
+COSA CAMBIA, IN BREVE
+---------------------
+1. ANALISI RICHIESTA (risposte, dettagli nel LEGGIMI):
+   - la mappa è GIÀ MapLibre GL: «OpenStreetMap» è solo la cartografia di
+     ripiego senza chiave; tutte le impostazioni fatte sono layer sopra e
+     restano valide su entrambe le cartografie;
+   - pesi misurati: chunk mappa 292 KB gzip (Leaflet sarebbe 42 KB gzip come
+     JS puro, ma con i tile raster OSM scarica molti più byte a ogni vista e
+     non è stilizzabile). Scelta confermata: MapLibre.
+2. MASCHERA «RESTO DEL MONDO IN GRIGIO SCURO» — ora copre anche il MARE e
+   funziona pure senza chiave MapTiler (prima: solo terre estere, solo con
+   chiave). Poligono mondiale con l'Italia bucata dal profilo NAZIONALE
+   unificato (public/italia-bordo.geojson, generato da
+   scripts/mk-italia-bordo.py: unione ISTAT, 8 parti disgiunte). Corretto in
+   collaudo il difetto delle chiazze (i buchi per regione si toccavano e
+   mandavano in crisi la triangolazione: ora un solo profilo). Costanti
+   modificabili in map.tsx: MASK_COLOR #1B2A38, MASK_OPACITY 0.62.
+3. ENDPOINT DEL CONTESTO ZONA — GET /api/public/zone-context?zone=<id>:
+   copertura reale dei servizi entro 500 m per indicatore, contratto UI
+   identico a quello della scheda già pronta (valore o null, fonte/data/
+   licenza dichiarate, badge solo per i demo). «sicurezza» e «costi» restano
+   senza copertura per scelta. Rate limit 10/min per IP.
+4. IMPORTAZIONE REALE OSM/ISTAT — Overpass con failover su tre mirror
+   (timeout 8 s per mirror), UNA query per zona condivisa tra richieste
+   simultanee, cache nel database (tabella ZoneCoverage, TTL 30 giorni) e
+   cron /api/cron/coverage (vercel.json, 04:07 UTC, CRON_SECRET, max 15
+   zone/giorno). Formula dichiarata: % di categorie di servizio presenti
+   (Trasporti 6, Verde 4, Servizi 7); conteggi assoluti salvati per
+   trasparenza. Degrado onesto: importazione non riuscita → null con nota,
+   MAI un valore di fantasia.
+5. PUNTI PER AREA VISIBILE — /api/public/map?bbox=… porta i punti immobile
+   SOLO dell'area richiesta (+25% margine, tetto 800); senza bbox nessun
+   punto: il payload non cresce col catalogo. Il client li chiede a ogni
+   spostamento (debounce 400 ms, da zoom 5.9 in su) e li accumula per id.
+   Nuovo campo `tipos` (tipologie distinte dal catalogo) per il pannello
+   filtri, che non dipende più dai punti già caricati.
+6. SCHEDE ZONA — colonna blu «copertura» ora con dati reali dall'endpoint
+   (badge dimostrativo eliminato: resta solo per valori marcati isDemo),
+   riga della fonte sotto la didascalia, stato «copertura in arrivo…»
+   durante la prima richiesta.
+
+FILE DELLA CONSEGNA (percorsi di progetto)
+------------------------------------------
+  prisma/schema.prisma                       (la TUA versione Postgres + model ZoneCoverage)
+  vercel.json                                (crons esistenti + coverage — manca nella tua repo!)
+  public/italia-bordo.geojson                (NUOVO: profilo nazionale, 36 KB)
+  scripts/mk-italia-bordo.py                 (NUOVO generatore, riusabile)
+  scripts/shot-mappa-contesto.cjs            (collaudo screenshot)
+  scripts/test-contesto.ts                   (collaudo 19 controlli)
+  src/app/globals.css                        (.mapx-cov-src)
+  src/app/api/public/map/route.ts            (bbox + tipos + cap)
+  src/app/api/public/zone-context/route.ts   (NUOVO endpoint)
+  src/app/api/cron/coverage/route.ts         (NUOVO cron)
+  src/components/map.tsx                     (maschera mondo + punti per area)
+  src/components/map-explorer.tsx            (tipos dal catalogo)
+  src/components/zone-sheet.tsx               (copertura reale + fonte)
+  src/lib/map-criteria.ts                    (tipo condiviso ZoneCoveragePayload)
+  src/lib/server/zone-context.ts             (NUOVO motore import OSM)
+  zoomzoom-mappa-contesto-reale.patch        (git apply, verificato sulla tua repo)
+  ELIMINATO: src/lib/coverage-demo.ts
+
+COLLAUDO (tutto su questa copia della tua repo)
+----------------------------------------------
+- build di produzione con il TUO schema Postgres + patch: VERDE (stessa
+  sequenza di Vercel);
+- git apply --check: OK; dopo l'applicazione i file corrispondono byte per byte;
+- 19/19 controlli automatici (parser categorie, degrado onesto, bbox, tipos,
+  404, cron spento senza segreto);
+- query Overpass del modulo validata su mirror reale: 200, 316 elementi
+  veri, copertura trasporti 67% calcolata (Zurigo, per collaudare sintassi
+  e formula; il mirror primario serve l'Italia in produzione);
+- maschera verificata con analisi dei pixel (0,5% pixel scuri dentro
+  l'Italia: nessuna chiazza) e ispezione delle anteprime;
+- anteprime: 01 vista Italia desktop, 03 Milano zoom 12 con punti immobile,
+  04 scheda zona desktop, 05 indicatore Trasporti, 06/07 mobile.
+
+LIMITI DICHIARATI
+-----------------
+- Il sandbox non raggiunge overpass-api.de: l'importazione reale per le
+  città italiane si vede al primo deploy (formula e sintassi comunque
+  validate con dati veri). Se Overpass non risponde, le schede mostrano
+  «dato non disponibile» con la nota: la QUALITÀ percepita (colonna
+  arancio) resta sempre piena, dai dati del catalogo.
+- Cron coverage attivo solo impostando CRON_SECRET su Vercel (come utility
+  e perizie); senza, la copertura si rinfresca on demand.
+- Le quote Overpass sono pubbliche: il progetto le rispetta (cache 30
+  giorni, 15 zone/giorno dal cron, una query per zona).
+
+Nel pacchetto: LEGGIMI.md con istruzioni passo per passo (upload da browser
+o git apply), l'analisi MapLibre completa e le categorie OSM per indicatore.

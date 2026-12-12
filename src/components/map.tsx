@@ -5,12 +5,17 @@
 //   BASEMAP    stile MapTiler "backdrop" (OpenMapTiles, minimale); senza la
 //              chiave NEXT_PUBLIC_MAPTILER_KEY ripiega sui tile raster
 //              pubblici di OpenStreetMap (la mappa resta pienamente usabile).
-//   MASCHERA   tutto ciò che è fuori dall'Italia viene oscurato: livello di
-//              poligoni dei Paesi (tileset Countries di MapTiler, layer
-//              "administrative", level 0) filtrato ESCLUDENDO l'Italia, con
-//              riempimento scuro semitrasparente — l'approccio di
-//              mascheratura descritto nella guida MapTiler. Il confine
-//              nazionale è evidenziato da una linea luminosa.
+//   MASCHERA   tutto ciò che è fuori dall'Italia — terre straniere E mare —
+//              viene colorato di grigio scuro: un poligono mondiale con
+//              l'Italia «bucata» dal profilo NAZIONALE unificato
+//              (public/italia-bordo.geojson: unione ISTAT delle regioni,
+//              parti disgiunte — continente, Sicilia, Sardegna, isole
+//              maggiori — generate da scripts/mk-italia-bordo.py),
+//              indipendente dalla cartografia di base, quindi attivo sia
+//              sullo stile vettoriale MapTiler sia sul ripiego raster OSM.
+//              Buchi disgiunti: i buchi che si toccano lungo i confini
+//              regionali manderebbero in crisi la triangolazione e
+//              lascerebbero chiazze scure dentro l'Italia.
 //   COROPLETI  il colore è la reputazione aggregata (media delle recensioni
 //              presenti, con soglia minima di pubblicazione):
 //     - vista Italia  → REGIONI (confini ISTAT in GeoJSON locale: il tileset
@@ -60,11 +65,17 @@ export type MapData = {
   demoMode: boolean;
   notice: string;
   zones: ZoneRow[];
+  // punti immobile: SOLO quelli dell'area visibile quando la richiesta
+  // porta ?bbox= (caricamento per area visibile: il client li accumula);
+  // senza bbox l'array è vuoto e il peso resta costante
   markers: Array<{
     id: string; name: string; lat: number; lng: number; zoneId: string | null;
     mean: number | null; n: number; isDemo: boolean;
     verifiedN: number; kinds: string[]; subtitle: string | null;
   }>;
+  // tipologie dichiarate distinte degli immobili pubblicati: il pannello
+  // filtri non dipende dai punti già caricati
+  tipos?: string[];
   admin: { regions: AdminRow[]; provinces: AdminRow[] };
   // criteri della categoria zone: alimentano i pulsanti di filtro "Criterio"
   criteriaList: Array<{ key: string; label: string }>;
@@ -120,6 +131,64 @@ function circlePolygon(lat: number, lng: number, radiusM: number, segments = 48)
 }
 
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+// MASCHERA fuori Italia: grigio scuro, la stessa tinta del progetto. L'opacità
+// è una costante: 0.62 lascia intuire la struttura del territorio estero
+// senza distogliere l'attenzione dall'Italia colorata.
+const MASK_COLOR = "#1B2A38";
+const MASK_OPACITY = 0.62;
+
+/** Area con segno (formula dello scaffale): >0 = antiorario (CCW). */
+function ringSignedArea(ring: Array<[number, number]>): number {
+  let s = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    s += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return s;
+}
+
+/** Poligono del mondo con l'Italia «bucata»: rettangolo [-180,-85…180,85]
+ *  (antiorario) i cui buchi sono le PARTI DISGIUNTE del profilo nazionale
+ *  (italia-bordo.geojson: continente, Sicilia, Sardegna, isole maggiori),
+ *  normalizzate in senso ORARIO — MapLibre classifica i ring per winding
+ *  relativo al primo, quindi buchi con verso opposto all'esterno. È la
+ *  maschera che scurisce tutto ciò che non è Italia — mare compreso — su
+ *  qualunque cartografia di base, vettoriale o raster. */
+function worldMaskFromItalia(gj: GeoJSON.FeatureCollection): GeoJSON.Feature {
+  const holes: Array<Array<[number, number]>> = [];
+  for (const f of gj.features) {
+    if (f.geometry?.type !== "Polygon") continue;
+    const ring = (f.geometry.coordinates[0] || []) as Array<[number, number]>;
+    if (ring.length < 4) continue;
+    holes.push(ringSignedArea(ring) > 0 ? [...ring].reverse() : ring);
+  }
+  let world: Array<[number, number]> = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+  if (ringSignedArea(world) < 0) world = [...world].reverse(); // esterno sempre CCW
+  return {
+    type: "Feature",
+    properties: { zz: "mondo" },
+    geometry: { type: "Polygon", coordinates: [world, ...holes] },
+  };
+}
+
+/** Installa/aggiorna sorgente e livello della maschera: idempotente, si può
+ *  chiamare quando il profilo nazionale arriva (anche a stile già pronto). */
+function pushMondo(map: MapLibreNS.Map, bordo: GeoJSON.FeatureCollection | null): void {
+  const data: GeoJSON.FeatureCollection = bordo
+    ? { type: "FeatureCollection", features: [worldMaskFromItalia(bordo)] }
+    : EMPTY_FC;
+  const src = map.getSource("zz-mondo") as MapLibreNS.GeoJSONSource | undefined;
+  if (!src) map.addSource("zz-mondo", { type: "geojson", data });
+  else src.setData(data);
+  if (!map.getLayer("zz-mondo-fill")) {
+    // sopra ogni livello (ultimi aggiunti = in cima): la maschera copre la
+    // cartografia e le etichette straniere, dentro i buchi si vede tutto
+    map.addLayer({
+      id: "zz-mondo-fill", type: "fill", source: "zz-mondo",
+      paint: { "fill-color": MASK_COLOR, "fill-opacity": MASK_OPACITY },
+    });
+  }
+}
 
 /** Estensione (bbox [ovest, sud, est, nord]) di una geometria GeoJSON:
  * serve a capire quali file di comuni (per regione) scaricare in funzione
@@ -238,6 +307,16 @@ export function MapViewport({
   const comuniRegionsRef = useRef<Set<string>>(new Set());
   const regioniBboxRef = useRef<Map<string, [number, number, number, number]> | null>(null);
   const comuniAskedRef = useRef<Set<string>>(new Set());
+  // profilo NAZIONALE unificato (public/italia-bordo.geojson): serve alla
+  // maschera del «resto del mondo in grigio scuro»
+  const bordoRef = useRef<GeoJSON.FeatureCollection | null>(null);
+  // CARICAMENTO PUNTI PER AREA VISIBILE: i punti immobile arrivano dal
+  // server solo per il riquadro in vista (?bbox=…), a ogni spostamento, e si
+  // ACCUMULANO per id (niente sfarfallio quando si torna su un'area); il
+  // riquadro cumulativo evita di ripetere richieste già coperte
+  const pointsRef = useRef<Map<string, MapData["markers"][number]>>(new Map());
+  const pointsBoxRef = useRef<[number, number, number, number] | null>(null);
+  const pointsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // valori correnti per i ridisegni e i callback (niente closure stantie)
   const live = useRef<{
     data: MapData | null; mode: string; activeZone?: string; myZone: string | null;
@@ -467,23 +546,19 @@ export function MapViewport({
       }, symbol);
     }
 
-    // MASCHERA: fuori dall'Italia tutto scuro (livello PAESI, level 0,
-    // escludendo IT) — sopra ogni etichetta estera, come da guida MapTiler
-    if (hasCountries && map.getSource("zz-countries")) {
-      if (!map.getLayer("zz-mask")) {
-        map.addLayer({
-          id: "zz-mask", type: "fill",
-          source: "zz-countries", "source-layer": "administrative",
-          filter: ["all", ["==", ["get", "level"], 0], ["!=", ["get", "iso_a2"], "IT"]] as unknown as MapLibreNS.FilterSpecification,
-          paint: { "fill-color": "#1B2A38", "fill-opacity": 0.62 },
-        });
-        map.addLayer({
-          id: "zz-italy-border", type: "line",
-          source: "zz-countries", "source-layer": "administrative",
-          filter: ["all", ["==", ["get", "level"], 0], ["==", ["get", "iso_a2"], "IT"]] as unknown as MapLibreNS.FilterSpecification,
-          paint: { "line-color": "#274B6D", "line-width": 1.8, "line-blur": 2, "line-opacity": 0.9 },
-        });
-      }
+    // MASCHERA fuori Italia (grigio scuro): mondo con buco Italia dal
+    // profilo nazionale unificato — vettoriale o raster, sempre attiva
+    pushMondo(map, bordoRef.current);
+
+    // bordo nazionale luminoso: dal tileset Countries (solo con chiave
+    // MapTiler); senza chiave la maschera delimita comunque l'Italia
+    if (hasCountries && map.getSource("zz-countries") && !map.getLayer("zz-italy-border")) {
+      map.addLayer({
+        id: "zz-italy-border", type: "line",
+        source: "zz-countries", "source-layer": "administrative",
+        filter: ["all", ["==", ["get", "level"], 0], ["==", ["get", "iso_a2"], "IT"]] as unknown as MapLibreNS.FilterSpecification,
+        paint: { "line-color": "#274B6D", "line-width": 1.8, "line-blur": 2, "line-opacity": 0.9 },
+      });
     }
   }, []);
 
@@ -608,9 +683,16 @@ export function MapViewport({
       if (pf.tipos.length && !(mk.subtitle && pf.tipos.includes(mk.subtitle))) return false;
       return true;
     };
+    // unione dei punti: payload iniziale (senza ?bbox non ne porta) +
+    // quelli accumulati dalle richieste per area visibile — i più recenti
+    // vincono per id (il server ristampa i punti visti)
+    const byId = new Map<string, MapData["markers"][number]>();
+    for (const mk of d.markers) byId.set(mk.id, mk);
+    for (const mk of pointsRef.current.values()) byId.set(mk.id, mk);
+    const allPoints = [...byId.values()];
     const propsFc: GeoJSON.FeatureCollection = {
       type: "FeatureCollection",
-      features: showProps ? d.markers.filter(pointPasses).map(mk => {
+      features: showProps ? allPoints.filter(pointPasses).map(mk => {
         const city = d.zones.find(z => z.id === mk.zoneId)?.name || "";
         return {
           type: "Feature",
@@ -732,6 +814,46 @@ export function MapViewport({
     if (fetched) pushComuni();
   }, [pushComuni]);
 
+  /* ---- punti immobile per AREA VISIBILE: la rotta pubblica i punti solo
+   * del riquadro richiesto (?bbox=…, margine del 25% già applicato dal
+   * server): il client li accumula per id a ogni spostamento e il
+   * riquadro cumulativo salta le richieste già coperte. Nessuna
+   * richiesta sotto zoom 5.9 (i punti si mostrano da zoom 6: a livello
+   * Italia servirebbero TUTTI, esattamente ciò che il caricamento per
+   * area serve a evitare). */
+  const fetchVisiblePoints = useCallback(async () => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    if (map.getZoom() < 5.9) return;
+    const b = map.getBounds();
+    const w = b.getWest(), e = b.getEast();
+    if (w >= e) return; // vista attraverso l'antimeridiano: nessun punto lì
+    const box: [number, number, number, number] = [w, b.getSouth(), e, b.getNorth()];
+    const covered = pointsBoxRef.current;
+    if (covered && box[0] >= covered[0] && box[1] >= covered[1] && box[2] <= covered[2] && box[3] <= covered[3]) {
+      return; // già caricato
+    }
+    const q = box.map(v => v.toFixed(4)).join(",");
+    const res = await api<MapData>(`/api/public/map?bbox=${q}`);
+    if (!res.ok || !Array.isArray(res.markers)) return;
+    let added = 0;
+    for (const mk of res.markers) {
+      if (!pointsRef.current.has(mk.id)) added += 1;
+      pointsRef.current.set(mk.id, mk);
+    }
+    // il riquadro cumulativo cresce della vista appena chiesta: le aree già
+    // scaricate restano valide quando si rientra
+    pointsBoxRef.current = covered
+      ? [Math.min(covered[0], box[0]), Math.min(covered[1], box[1]), Math.max(covered[2], box[2]), Math.max(covered[3], box[3])]
+      : box;
+    if (added) redraw();
+  }, [redraw]);
+
+  const schedulePointFetch = useCallback(() => {
+    if (pointsTimerRef.current) clearTimeout(pointsTimerRef.current);
+    pointsTimerRef.current = setTimeout(() => { void fetchVisiblePoints(); }, 400);
+  }, [fetchVisiblePoints]);
+
   // inizializzazione MapLibre (una sola volta, all'arrivo dei dati)
   useEffect(() => {
     if (!data || !holderRef.current || mapRef.current) return;
@@ -808,6 +930,15 @@ export function MapViewport({
       roFitLocal.observe(holder);
       map.on("resize", () => { if (!fitted && styleReadyRef.current) fitItaly(); });
 
+      // profilo NAZIONALE unificato (36 KB): il «bordo Italia» per la
+      // maschera del resto del mondo in grigio scuro — parti disgiunte,
+      // winding normalizzato in worldMaskFromItalia
+      void fetch("/italia-bordo.geojson").then(r => (r.ok ? r.json() : null)).then((gj: GeoJSON.FeatureCollection | null) => {
+        if (!gj || disposed) return;
+        bordoRef.current = gj;
+        pushMondo(map, gj);
+      });
+
       // confini ISTAT delle regioni: GeoJSON locale semplificato (92 KB).
       // Si precalcolano anche i bbox delle regioni: servono a scegliere i
       // file dei comuni (uno per regione) da scaricare in base alla vista
@@ -832,12 +963,15 @@ export function MapViewport({
         if (map.getLayer("zz-regioni-fill")) {
           map.setPaintProperty("zz-regioni-fill", "fill-color", regionMatch());
         }
+        // la maschera fuori Italia dipende dal profilo nazionale unificato:
+        // si (ri)costruisce appena arriva (idempotente)
+        pushMondo(map, bordoRef.current);
         void fetchComuni(); // ora che i bbox ci sono, la vista può già avere comuni da caricare
       });
 
       map.on("style.load", () => { styleReadyRef.current = true; installLayers(); redraw(); });
-      map.on("zoomend", () => { redraw(); });
-      map.on("moveend", () => { redraw(); void fetchComuni(); });
+      map.on("zoomend", () => { redraw(); schedulePointFetch(); });
+      map.on("moveend", () => { redraw(); void fetchComuni(); schedulePointFetch(); });
 
       // popup dei punti immobile
       map.on("click", "zz-props", e => {
@@ -974,6 +1108,7 @@ export function MapViewport({
       installLayers();
       redraw();
       void fetchComuni();
+      void fetchVisiblePoints(); // i punti dell'area iniziale, senza attendere lo spostamento
       // tiene la mappa allineata quando il contenitore cambia dimensione
       ro = new ResizeObserver(() => map.resize());
       ro.observe(holder);
@@ -983,6 +1118,7 @@ export function MapViewport({
       ro?.disconnect();
       roFit?.disconnect();
       styleReadyRef.current = false;
+      if (pointsTimerRef.current) clearTimeout(pointsTimerRef.current);
       for (const m of markersRef.current) m.remove();
       markersRef.current = [];
       mapRef.current?.remove();
@@ -993,6 +1129,8 @@ export function MapViewport({
       comuniFallbackRef.current = new Map();
       comuniRegionsRef.current = new Set();
       regioniBboxRef.current = null;
+      pointsRef.current = new Map();
+      pointsBoxRef.current = null;
     };
   }, [data]);
 
