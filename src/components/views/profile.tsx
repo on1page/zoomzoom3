@@ -8,6 +8,7 @@ import { Alert, Modal, VerifBadge } from "../ui-kit";
 import { navigate } from "@/lib/client/router";
 import { AvatarInput } from "../avatar-input";
 import { OwnReviewActions } from "../own-review-actions";
+import { ResidentContactProfileCard } from "./resident-contact";
 
 // opzioni del combo categoria d'appartenenza (stessi slug validati dal server)
 const SUBJECT_OPTIONS = [
@@ -295,6 +296,9 @@ export function ProfileView() {
           </ul>
         ) : <p className="small muted mb0">Nessuna segnalazione presentata.</p>}
       </div>
+      {/* «Chiedi a chi ci ha vissuto»: la carta compare solo con la funzione
+          attiva (altrimenti l'API risponde 404 e il componente resta vuoto) */}
+      <ResidentContactProfileCard />
       {/* Consulente Tecnico: in fondo e chiuso — per chi non è un
           professionista è rumore in primo piano; chi cerca lo apre in un
           clic. Il richiamo stabile sta nel piè di pagina. */}

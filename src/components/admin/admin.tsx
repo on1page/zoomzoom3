@@ -13,6 +13,7 @@ const SECTIONS: Array<[string, string, string | null, string | null]> = [
   ["dashboard", "Dashboard", null, null],
   ["segnalazioni", "Segnalazioni", "mod.reports", "reports"],
   ["contestazioni", "Contestazioni", "mod.disputes", "disputes"],
+  ["ex-residenti", "Domande ex residenti", "mod.reports", null],
   ["recensioni", "Recensioni", "mod.reviews", null],
   ["utilita", "Utilità e riconoscimenti", "mod.reviews", "utility"],
   ["foto", "Foto recensioni", "mod.reviews", null],
@@ -159,6 +160,8 @@ export function AdminView({ section }: { section: string }) {
   const [reason, setReason] = useState("");
   const [decision, setDecision] = useState("keep");
   const [days, setDays] = useState(30);
+  const [creditEmail, setCreditEmail] = useState("");
+  const [creditAmount, setCreditAmount] = useState(1);
 
   const load = useCallback(async () => {
     const res = await api<Record<string, unknown>>(`/api/admin/data/${section}`);
@@ -248,6 +251,18 @@ export function AdminView({ section }: { section: string }) {
               <input id="ad-days" type="number" min={1} max={365} value={days} onChange={e => setDays(Math.min(365, Math.max(1, Number(e.target.value) || 1)))} />
             </div>
           ) : null}
+          {actionModal.kind === "credit.grant" ? (
+            <>
+              <div className="field">
+                <label htmlFor="ad-email">Email dell&apos;utente</label>
+                <input id="ad-email" type="email" value={creditEmail} onChange={e => setCreditEmail(e.target.value)} placeholder="nome@esempio.it" />
+              </div>
+              <div className="field">
+                <label htmlFor="ad-amount">Crediti da concedere (1–1000)</label>
+                <input id="ad-amount" type="number" min={1} max={1000} value={creditAmount} onChange={e => setCreditAmount(Math.min(1000, Math.max(1, Number(e.target.value) || 1)))} />
+              </div>
+            </>
+          ) : null}
           <div className="field">
             <label htmlFor="ad-reason">Motivazione (registrata nel log e comunicata)</label>
             <textarea id="ad-reason" value={reason} onChange={e => setReason(e.target.value)} placeholder="Perché si adotta questo esito."></textarea>
@@ -260,6 +275,8 @@ export function AdminView({ section }: { section: string }) {
                 void doAction(decision === "approve" ? "proposal.approve" : "proposal.reject", { id: actionModal.id, reason });
               } else if (kind === "premium.grant") {
                 void doAction("premium.grant", { id: actionModal.id, days, reason });
+              } else if (kind === "credit.grant") {
+                void doAction("credit.grant", { email: creditEmail, amount: creditAmount, reason });
               } else {
                 void doAction(kind, { id: actionModal.id, reason, decision });
               }
@@ -289,6 +306,9 @@ const actionModalTitles: Record<string, string> = {
   "review.restore": "Ripristina la recensione",
   "photo.remove": "Rimuovi la foto",
   "utility.appeal.resolve": "Decisione sul ricorso di utilità",
+  "resident-question.hide": "Nascondi/ripristina la domanda",
+  "resident-answer.hide": "Nascondi/ripristina la risposta",
+  "credit.grant": "Concedi crediti per le domande agli ex residenti",
 };
 
 /* ---------- Sezioni ---------- */
@@ -439,6 +459,119 @@ function AdminSection({ section, data, onAction, reload }: {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      );
+    }
+
+    case "ex-residenti": {
+      // «Chiedi a chi ci ha vissuto» — moderazione con audit: le identità
+      // sono visibili solo qui (nessuna API pubblica le espone).
+      const enabled = d?.enabled !== false;
+      const retentionDays = Number(d?.retentionDays ?? 365);
+      const stats = (d?.stats || {}) as { pending: number; reported: number };
+      const questions = (d?.questions || []) as Array<{
+        id: string; entityId: string; entityName: string;
+        asker: { nickname: string; email: string } | null;
+        band: number; text: string; status: string; answersCount: number;
+        createdAt: string; expiresAt: string; refundedAt: string | null;
+        reportedReason: string | null; reportedAt: string | null; hiddenAt: string | null;
+        deliveries: Array<{ status: string; mode: string }>;
+        answers: Array<{
+          id: string; role: string; text: string; publishOnCard: boolean; createdAt: string;
+          reportedAt: string | null; reportedReason: string | null; hiddenAt: string | null;
+          responder: { nickname: string; email: string } | null;
+        }>;
+      }>;
+      const credits = (d?.credits || []) as Array<{
+        id: string; user: { nickname: string; email: string } | null;
+        kind: string; amount: number; note: string | null; refType: string | null; createdAt: string;
+      }>;
+      const bandTxt = (b: number) => b === 0 ? "Tutti gli anni" : `Ultimi ${b} anni`;
+      const qStatus = (s: string) =>
+        s === "open" ? <span className="pill pill-amber">In attesa</span>
+        : s === "answered" ? <span className="pill pill-green">Risposta ricevuta</span>
+        : s === "refunded" ? <span className="pill pill-blue">Scaduta · credito restituito</span>
+        : s === "expired" ? <span className="pill pill-gray">Scaduta</span>
+        : <span className="pill pill-red">Chiusa dalla moderazione</span>;
+      return (
+        <>
+          <div className="admin-head"><h1>Domande ex residenti</h1><span className="pill pill-gray">{questions.length} ultime · {stats.reported} segnalate</span></div>
+          <Alert kind={enabled ? "info" : "warn"}>
+            {enabled
+              ? <>Il blocco è ATTIVO sulle schede immobile. Accesso di moderazione: ogni consultazione di questa sezione è registrata nel log. Retention delle conversazioni: {retentionDays === 0 ? "illimitata" : `${retentionDays} giorni`} (Impostazioni). Le identità di chiedente e rispondenti sono visibili solo qui.</>
+              : <>Il blocco «Chiedi a chi ci ha vissuto» è SPENTO (default): non compare sulle schede e le API rispondono 404. Attivalo da <a href="#/admin/impostazioni">Impostazioni</a> quando il registro delle residenze è pronto.</>}
+          </Alert>
+          <div className="row mb1">
+            <button className="btn btn-primary btn-sm" onClick={() => onAction("credit.grant")}>Concedi crediti a un utente</button>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th scope="col">Scheda e chiedente</th><th scope="col">Domanda</th><th scope="col">Consegne</th><th scope="col">Risposte</th><th scope="col">Stato</th><th scope="col">Azioni</th></tr></thead>
+              <tbody>
+                {questions.map(q => (
+                  <tr key={q.id} style={q.reportedAt && !q.hiddenAt ? { background: "var(--paper)" } : undefined}>
+                    <td className="small">
+                      <a href={`#/scheda/${q.entityId}`}><b>{q.entityName}</b></a><br />
+                      <span className="muted">{q.asker ? `${q.asker.nickname} · ${q.asker.email}` : "—"}</span><br />
+                      <span className="muted">{fmtDateTime(q.createdAt)}</span>
+                    </td>
+                    <td className="small">
+                      {q.text}
+                      <br /><span className="pill pill-gray">{bandTxt(q.band)}</span>{" "}
+                      {q.reportedAt ? <span className="pill pill-red" title={q.reportedReason || ""}>segnalata</span> : null}
+                    </td>
+                    <td className="small">
+                      {q.deliveries.length ? (
+                        <>
+                          {q.deliveries.filter(x => x.mode === "normal").length} normali · {q.deliveries.filter(x => x.mode === "proposal").length} proposte
+                          <br /><span className="muted">{q.deliveries.filter(x => x.status === "accepted").length} accettate · {q.deliveries.filter(x => x.status === "refused").length} rifiutate</span>
+                        </>
+                      ) : <span className="muted">nessuna nella fascia</span>}
+                    </td>
+                    <td className="small">
+                      {q.answers.length ? q.answers.map(a => (
+                        <div key={a.id} style={{ marginBottom: 6, paddingBottom: 6, borderBottom: "1px solid var(--line)" }}>
+                          <b>{a.role === "ex-residente-proprietario" ? "ex residente proprietario" : "ex inquilino"}</b>
+                          {a.publishOnCard ? <span className="pill pill-blue">su scheda</span> : null}
+                          {a.hiddenAt ? <span className="pill pill-red">nascosta</span> : null}
+                          {a.reportedAt ? <span className="pill pill-red" title={a.reportedReason || ""}>segnalata</span> : null}
+                          <br />{a.text.slice(0, 200)}{a.text.length > 200 ? "…" : ""}
+                          <br /><span className="muted">{a.responder ? `${a.responder.nickname} · ${a.responder.email}` : "—"} · {fmtDateTime(a.createdAt)}</span>{" "}
+                          <button className="btn btn-ghost btn-xs" onClick={() => onAction("resident-answer.hide", a.id)}>{a.hiddenAt ? "Ripristina risposta" : "Nascondi risposta"}</button>
+                        </div>
+                      )) : <span className="muted">nessuna</span>}
+                    </td>
+                    <td>{qStatus(q.status)}{q.hiddenAt ? <><br /><span className="pill pill-red">nascosta</span></> : null}</td>
+                    <td>
+                      <button className="btn btn-ghost btn-xs" onClick={() => onAction("resident-question.hide", q.id)}>{q.hiddenAt ? "Ripristina" : "Nascondi"}</button>
+                    </td>
+                  </tr>
+                ))}
+                {!questions.length ? <tr><td colSpan={6}>Nessuna domanda ancora.</td></tr> : null}
+              </tbody>
+            </table>
+          </div>
+          <div className="section-head mt3"><h2>Registro dei crediti</h2></div>
+          <p className="small muted">Nessun pagamento in questa fase: concessione (staff), consumo (una domanda = un credito), rimborso automatico dopo 7 giorni senza risposte.</p>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th scope="col">Utente</th><th scope="col">Movimento</th><th scope="col">Nota</th><th scope="col">Data</th></tr></thead>
+              <tbody>
+                {credits.map(c => (
+                  <tr key={c.id}>
+                    <td className="small">{c.user ? <><b>{c.user.nickname}</b><br /><span className="muted">{c.user.email}</span></> : "—"}</td>
+                    <td className="small">
+                      {c.kind === "grant" ? <span className="pill pill-green">Concessione</span> : c.kind === "consume" ? <span className="pill pill-amber">Consumo</span> : <span className="pill pill-blue">Rimborso</span>}
+                      {" "}<b>{c.amount > 0 ? `+${c.amount}` : c.amount}</b>
+                    </td>
+                    <td className="small">{c.note || "—"}</td>
+                    <td className="small">{fmtDateTime(c.createdAt)}</td>
+                  </tr>
+                ))}
+                {!credits.length ? <tr><td colSpan={4}>Nessun movimento.</td></tr> : null}
               </tbody>
             </table>
           </div>
@@ -1200,6 +1333,10 @@ function SettingsSection({ initial }: { initial: Record<string, unknown> | null 
     periziaHideRequesterUntilAccept: s.periziaHideRequesterUntilAccept !== false,
     platformIban: String(s.platformIban ?? ""),
     paymentInstructions: String(s.paymentInstructions ?? ""),
+    // «Chiedi a chi ci ha vissuto» (default SPENTA) e timeline della scheda
+    residentContactEnabled: s.residentContactEnabled === true,
+    residentContactRetentionDays: Number(s.residentContactRetentionDays ?? 365),
+    timelineMinReviews: Number(s.timelineMinReviews ?? 3),
   });
   // piani di abbonamento in vendita (percorso ②): modificabili uno a uno;
   // il server li sanifica (slug univoci, giorni e prezzi nei limiti)
@@ -1211,7 +1348,7 @@ function SettingsSection({ initial }: { initial: Record<string, unknown> | null 
         }))
       : [{ slug: "silver", name: "Silver", days: 1, priceEuros: "1" }, { slug: "gold", name: "Gold", days: 7, priceEuros: "5" }, { slug: "platinum", name: "Platinum", days: 30, priceEuros: "20" }],
   );
-  const fields: Array<[Exclude<keyof typeof form, "premiumEnabled" | "openReviewsEnabled" | "photosEnabled" | "votesEnabled" | "utilityEnabled" | "consulentiEnabled" | "premiumPlansEnabled" | "periziaBachecaEnabled" | "periziaHideRequesterUntilAccept" | "platformIban" | "paymentInstructions">, string, string]> = [
+  const fields: Array<[Exclude<keyof typeof form, "premiumEnabled" | "openReviewsEnabled" | "photosEnabled" | "votesEnabled" | "utilityEnabled" | "consulentiEnabled" | "premiumPlansEnabled" | "periziaBachecaEnabled" | "periziaHideRequesterUntilAccept" | "platformIban" | "paymentInstructions" | "residentContactEnabled">, string, string]> = [
     ["minReviews", "Soglia recensioni sufficienti (m della formula)", "Peso della media di categoria nella media ponderata; le schede sotto questa soglia sono segnala te come non sufficienti."],
     ["rettificaDays", "Finestra di rettifica (giorni)", "Giorni per aggiornare autonomamente una recensione con rettifica motivata."],
     ["inviteDailyCap", "Inviti al giorno per scheda", "Limite anti-abuso per soggetto verificato."],
@@ -1224,6 +1361,8 @@ function SettingsSection({ initial }: { initial: Record<string, unknown> | null 
     ["openReviewsPerDay", "Contributo aperto: limite giornaliero per utente", "Numero massimo di recensioni aperte E di nuove schede immobile che un utente può pubblicare in un giorno."],
     ["periziaDeadlineDays", "Indagine professionale: termine di consegna (giorni solari)", "Dalla registrazione del pagamento: oltre, l'incarico risulta nullo, la richiesta torna in bacheca e il mancato conta nel feedback di serietà del consulente."],
     ["bachecaExpiryDays", "Bacheca di zona: durata (giorni)", "Quanto resta disponibile una richiesta in bacheca prima di scadere; poi il richiedente può riproporla o annullarla."],
+    ["timelineMinReviews", "Timeline della scheda: soglia minima per lato", "Nella scheda immobile, la frase «voto medio prima X → dopo Y» compare solo se sia le indagini precedenti sia quelle successive all'ultimo intervento raggiungono questo numero."],
+    ["residentContactRetentionDays", "Domande ex residenti: retention (giorni, 0 = illimitata)", "Le conversazioni scadute oltre questo numero di giorni vengono eliminate (risposte incluse, a cascata)."],
   ];
   return (
     <>
@@ -1317,6 +1456,14 @@ function SettingsSection({ initial }: { initial: Record<string, unknown> | null 
               Privacy del richiedente: nascondi il nickname al consulente fino all&apos;accettazione (K9)
             </label>
             <span className="hint">Nella bacheca di zona i dati del richiedente restano SEMPRE nascosti; questo vale per le richieste dirette, prima dell&apos;accettazione. La scelta è del modello D11 (privacy by default) ed è reversibile qui.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="s-residentContactEnabled">
+              <input id="s-residentContactEnabled" type="checkbox" checked={form.residentContactEnabled}
+                onChange={e => setForm(f => ({ ...f, residentContactEnabled: e.target.checked }))} />{" "}
+              «Chiedi a chi ci ha vissuto» attivo (domande private a chi ha vissuto lì)
+            </label>
+            <span className="hint">Default SPENTO. Con l&apos;impostazione spenta il blocco non compare sulle schede immobile e le API rispondono 404. Serve il registro delle residenze: ex residenti con indagine pubblicata e opt-in «disponibile a rispondere» (gestione dalla pagina «Domande ex residenti»).</span>
           </div>
           <div className="field">
             <label htmlFor="s-premiumPlansEnabled">

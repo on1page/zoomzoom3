@@ -45,6 +45,15 @@ export type AppSettings = {
   periziaHideRequesterUntilAccept: boolean;
   platformIban: string;          // IBAN della piattaforma per i pagamenti delle perizie (vuoto = istruzioni generiche)
   paymentInstructions: string;   // istruzioni mostrate all'utente per saldare una richiesta accettata
+  // «Chiedi a chi ci ha vissuto»: SPENTO di default, attivabile dal back
+  // office. Con l'impostazione spenta il blocco non compare sulla scheda e
+  // le API dedicate rispondono 404.
+  residentContactEnabled: boolean;
+  // retention delle domande/risposte ex residenti (giorni): 0 = illimitata
+  residentContactRetentionDays: number;
+  // timeline della scheda immobile: la frase «voto medio prima X → dopo Y»
+  // compare solo se ogni lato ha almeno N recensioni (default 3)
+  timelineMinReviews: number;
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -94,6 +103,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   periziaHideRequesterUntilAccept: true,
   platformIban: "",
   paymentInstructions: "",
+  // «Chiedi a chi ci ha vissuto»: default SPENTO (spec: attivabile dal back office)
+  residentContactEnabled: false,
+  residentContactRetentionDays: 365,
+  timelineMinReviews: 3,
 };
 
 // sanifica i piani arrivati dal database (JSON): i valori corrotti o fuori

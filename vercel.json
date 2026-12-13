@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/coverage",
       "schedule": "7 4 * * *"
+    },
+    {
+      "path": "/api/cron/resident-contact",
+      "schedule": "23 * * * *"
     }
   ]
 }

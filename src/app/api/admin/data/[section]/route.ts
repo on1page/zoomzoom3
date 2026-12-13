@@ -9,6 +9,8 @@ import { handleError, fail } from "@/lib/server/http";
 import { REPORT_STATUS_LABELS, REPORT_REASONS } from "@/lib/server/validation";
 import { UTILITY_BADGES, UTILITY_RULES } from "@/lib/server/utility";
 import { sweepPerizie } from "@/lib/server/perizie";
+import { auditLog } from "@/lib/server/audit";
+import { sweepExpiredQuestions } from "@/lib/server/resident-contact";
 
 export async function GET(_req: Request, ctx: { params: Promise<{ section: string }> }) {
   try {
@@ -88,6 +90,87 @@ export async function GET(_req: Request, ctx: { params: Promise<{ section: strin
             id: d.id, entity: d.entity, claimantEmail: d.claimantEmail, claim: d.claim,
             status: d.status, createdAt: d.createdAt.toISOString(),
             decisions: d.decisions.map(x => ({ action: x.action, reason: x.reason, at: x.at.toISOString(), by: x.by.nickname })),
+          })),
+        });
+      }
+
+      case "ex-residenti": {
+        // «Chiedi a chi ci ha vissuto»: accesso dello staff SOLO per
+        // moderazione, con audit di ogni consultazione (spec). Le identità
+        // (chiedente e rispondenti) sono visibili qui e SOLO qui: nessuna
+        // API pubblica le espone.
+        const actor = await requireStaff("mod.reports");
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: "Consultazione domande ex residenti",
+          targetType: "resident-contact", targetId: "section",
+          reason: "Accesso di moderazione.",
+        });
+        await sweepExpiredQuestions();
+        const settings = await getSettings();
+        const [questions, credits, pending, reported] = await Promise.all([
+          db.residentQuestion.findMany({
+            orderBy: { createdAt: "desc" },
+            take: 100,
+            include: {
+              entity: { select: { id: true, name: true } },
+              asker: { select: { nickname: true, email: true } },
+              deliveries: { select: { status: true, mode: true } },
+              answers: {
+                orderBy: { createdAt: "asc" },
+                include: { responder: { select: { nickname: true, email: true } } },
+              },
+            },
+          }),
+          db.creditEntry.findMany({
+            orderBy: { createdAt: "desc" },
+            take: 60,
+            include: { user: { select: { nickname: true, email: true } } },
+          }),
+          db.residentDelivery.count({ where: { status: "pending" } }),
+          db.residentQuestion.count({ where: { reportedAt: { not: null } } }),
+        ]);
+        return NextResponse.json({
+          ok: true,
+          enabled: settings.residentContactEnabled,
+          retentionDays: settings.residentContactRetentionDays,
+          stats: { pending, reported },
+          questions: questions.map(q => ({
+            id: q.id,
+            entityId: q.entity.id,
+            entityName: q.entity.name,
+            asker: q.asker ? { nickname: q.asker.nickname, email: q.asker.email } : null,
+            band: q.bandYears,
+            text: q.text,
+            status: q.status,
+            answersCount: q.answersCount,
+            createdAt: q.createdAt.toISOString(),
+            expiresAt: q.expiresAt.toISOString(),
+            refundedAt: q.refundedAt ? q.refundedAt.toISOString() : null,
+            reportedReason: q.reportedReason,
+            reportedAt: q.reportedAt ? q.reportedAt.toISOString() : null,
+            hiddenAt: q.hiddenAt ? q.hiddenAt.toISOString() : null,
+            deliveries: q.deliveries.map(d => ({ status: d.status, mode: d.mode })),
+            answers: q.answers.map(a => ({
+              id: a.id,
+              role: a.role,
+              text: a.text,
+              publishOnCard: a.publishOnCard,
+              createdAt: a.createdAt.toISOString(),
+              reportedAt: a.reportedAt ? a.reportedAt.toISOString() : null,
+              reportedReason: a.reportedReason,
+              hiddenAt: a.hiddenAt ? a.hiddenAt.toISOString() : null,
+              responder: a.responder ? { nickname: a.responder.nickname, email: a.responder.email } : null,
+            })),
+          })),
+          credits: credits.map(c => ({
+            id: c.id,
+            user: c.user ? { nickname: c.user.nickname, email: c.user.email } : null,
+            kind: c.kind,
+            amount: c.amount,
+            note: c.note,
+            refType: c.refType,
+            createdAt: c.createdAt.toISOString(),
           })),
         });
       }

@@ -21,6 +21,10 @@ import { statsForEntity } from "@/lib/server/score";
 import { obfuscateReviewText, photoAccessOf, voteSummariesForEntity, myVotesForEntity } from "@/lib/server/review-access";
 import { utilitySummariesForEntity } from "@/lib/server/utility";
 import { publicConsultantForEntity } from "@/lib/server/consultants";
+import { technicalSheetForEntity } from "@/lib/server/technical";
+import { buildTimelinePoints, monthFloorIso } from "@/lib/server/timeline";
+import { parseExperienceEndYear } from "@/lib/server/resident-rules";
+import { residentSummaryForEntity } from "@/lib/server/resident-contact";
 import { handleError } from "@/lib/server/http";
 
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -40,7 +44,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       return NextResponse.json({ ok: false, error: "Scheda non trovata." }, { status: 404 });
     }
     const cat = await getCategory(ent.categoryId);
-    const [pub, reviews, consultant, certified, links] = await Promise.all([
+    const isBuilding = ent.categoryId === "immobile";
+    const [pub, reviews, consultant, certified, links, technical, timelineRows, residentContact] = await Promise.all([
       publicEntity(id, settings.minReviews),
       publicReviewsForEntity(id),
       // scheda professionale (solo per la categoria Consulenti tecnici)
@@ -49,6 +54,18 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       certifiedIndagineForEntity(id),
       // collegamenti tra schede: condominio ↔ amministratore
       entityLinksForEntity(id, settings.minReviews),
+      // scheda tecnica degli edifici e condomini (nessun dato personale)
+      isBuilding ? technicalSheetForEntity(id, user?.id ?? null) : Promise.resolve(null),
+      // timeline «recensioni nel tempo»: anno dell'esperienza per ogni
+      // recensione pubblicata (mai la data esatta, vedi timeline.ts)
+      isBuilding
+        ? db.review.findMany({
+            where: { entityId: id, status: "published" },
+            select: { score: true, createdAt: true, experience: { select: { period: true } } },
+          })
+        : Promise.resolve([]),
+      // blocco «Chiedi a chi ci ha vissuto»: null con l'impostazione spenta
+      isBuilding ? residentSummaryForEntity(id, user?.id ?? null) : Promise.resolve(null),
     ]);
     const published = reviews.filter(r => r.status === "published");
     const hiddenCount = reviews.length - published.length;
@@ -99,12 +116,16 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     // per nome solo con il flag showIdentity: altrimenti al client arrivano
     // esclusivamente la categoria e il fatto che è la propria (mine).
     const enrich = (r: (typeof published)[number], teaser: boolean) => {
+      // PRIVACY: le date esatte lasciano il server solo per le proprie
+      // recensioni (servono alla finestra di rettifica); per tutte le altre
+      // il payload pubblico porta il MESE, mai il giorno.
+      const own = !!user && r.userId === user.id;
       const base = {
         id: r.id,
         author: r.author,
         authorCategory: r.authorCategory,
         showIdentity: r.showIdentity,
-        mine: !!user && r.userId === user.id,
+        mine: own,
         avatarUrl: r.showIdentity && r.author
           ? `/api/public/avatar/${encodeURIComponent(r.author)}`
           : null,
@@ -113,8 +134,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
         criteriaLabels: r.criteriaLabels,
         price: r.price,
         verified: r.verified,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
+        createdAt: own ? r.createdAt : monthFloorIso(new Date(r.createdAt)),
+        updatedAt: r.updatedAt && (own ? r.updatedAt : monthFloorIso(new Date(r.updatedAt))),
         updateReason: teaser ? null : r.updateReason,
         isDemo: r.isDemo,
         photos: photoMeta.get(r.id) || [],
@@ -161,8 +182,29 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       certified,
       // condominio ↔ amministratore: chi amministra e cosa si amministra
       links,
-      // contesto della zona (aggregati della scheda città, vedi sopra)
+      // contesto della zona (aggregati della scheda città) — mantenuto per
+      // compatibilità con la vista zona e le schede non immobile
       zoneStats,
+      // ---- ridisegno delle schede di edifici e condomini ----
+      // numero di esperienze verificate (intestazione della scheda)
+      verifiedCount: published.filter(r => r.verified).length,
+      // scheda tecnica: anno di costruzione e ultimo intervento (null per le
+      // categorie diverse da immobile): nessun dato personale
+      technical: isBuilding ? technical : null,
+      // timeline delle recensioni: un punto {year, score} per recensione,
+      // posizionato per anno dell'esperienza (mai la data esatta)
+      timeline: isBuilding && timelineRows.length
+        ? {
+            points: buildTimelinePoints(
+              timelineRows.map(r => ({ year: parseExperienceEndYear(r.experience?.period ?? null), createdAt: r.createdAt, score: r.score })),
+            ),
+            lastInterventionYear: technical?.lastIntervention?.year ?? null,
+            // soglia del back office per la frase «voto medio prima X → dopo Y»
+            minPerSide: settings.timelineMinReviews,
+          }
+        : null,
+      // blocco «Chiedi a chi ci ha vissuto»: null con l'impostazione spenta
+      residentContact,
       reviews: reviewsOut,
       teasers,
       hiddenCount,
@@ -189,7 +231,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
         canVote: settings.votesEnabled && !!user && (["moderator", "admin", "superadmin"].includes(user.role) || premiumStateOf(user).active),
       },
       utility: { enabled: settings.utilityEnabled },
-      settings: { minReviews: settings.minReviews, rettificaDays: settings.rettificaDays },
+      settings: { minReviews: settings.minReviews, rettificaDays: settings.rettificaDays, timelineMinReviews: settings.timelineMinReviews },
     });
   } catch (e) {
     return handleError(e);

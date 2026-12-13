@@ -1040,3 +1040,83 @@ motivi, riepilogo e carte dei suggerimenti. Mobile-first.
   .header-inner .btn-accedi,
   .header-inner .btn-registrati { display: none; }
 }
+
+/* ============================================================
+   RIDISEGNO DELLA SCHEDA DI EDIFICI E CONDOMINI (2026-12)
+   Mobile-first 390 px, una colonna; desktop due colonne.
+   Intestazione con riquadro del voto, scheda tecnica, timeline
+   SVG delle recensioni, blocco «Chiedi a chi ci ha vissuto».
+   ============================================================ */
+
+/* ---------- Intestazione: indietro, nome, indirizzo, conteggi, voto ---------- */
+.scheda-building { padding-top: 18px; }
+.scheda-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.scheda-back { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--navy); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: var(--shadow-1); margin-top: 4px; }
+.scheda-back:hover { border-color: var(--navy-soft); color: var(--navy-soft); }
+.scheda-head-txt { flex: 1 1 240px; min-width: 0; }
+.scheda-head-txt h1 { margin: 0; font-size: 1.7rem; }
+.scheda-sub { margin: 4px 0 0; color: var(--ink-soft); font-size: .95rem; }
+.scheda-counts { margin: 2px 0 0; color: var(--ink-soft); font-size: .84rem; }
+.scheda-score { flex: 0 0 auto; background: var(--navy); color: #fff; border-radius: var(--radius-s); padding: 10px 14px; text-align: center; min-width: 76px; box-shadow: var(--shadow-1); }
+.scheda-score b { display: block; font-family: var(--font-serif); font-size: 1.55rem; line-height: 1.1; }
+.scheda-score span { font-size: .74rem; opacity: .82; }
+.scheda-score.na { background: var(--paper); color: var(--ink-soft); border: 1px solid var(--line); }
+@media (max-width: 560px) {
+  .scheda-head-txt h1 { font-size: 1.4rem; }
+  .scheda-score { padding: 8px 11px; min-width: 64px; }
+  .scheda-score b { font-size: 1.3rem; }
+}
+
+/* ---------- Scheda tecnica ---------- */
+.tech-title { margin: 0 0 .4rem; font-size: 1.02rem; }
+.tech-sheet { padding-top: 16px; }
+.tech-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 9px 0; border-bottom: 1px dashed var(--line); }
+.tech-row:last-of-type { border-bottom: 0; }
+.tech-name { flex: 0 0 130px; color: var(--ink-soft); font-size: .84rem; }
+.tech-val { font-size: 1.06rem; color: var(--navy); }
+.tech-label { font-weight: 400; color: var(--ink); font-size: .9rem; }
+.tech-src { flex-basis: 100%; color: var(--ink-soft); font-size: .78rem; }
+.tech-missing { color: var(--ink-soft); font-style: italic; font-size: .9rem; }
+.tech-actions { margin-left: auto; display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.tech-row-price { border-top: 1px solid var(--line); margin-top: 4px; }
+.tech-row-price .tech-val small { font-size: .8rem; color: var(--ink-soft); }
+@media (max-width: 560px) {
+  .tech-name { flex-basis: 100%; margin-bottom: -4px; }
+  .tech-actions { margin-left: 0; flex-basis: 100%; }
+}
+
+/* ---------- Timeline «Recensioni nel tempo» ---------- */
+.tl-card { padding-top: 16px; }
+.tl-svg { width: 100%; height: auto; display: block; margin-top: 6px; }
+.tl-axis { stroke: var(--line); stroke-width: 1.5; }
+.tl-tick line { stroke: #B9B2A2; stroke-width: 1.5; }
+.tl-tick text { fill: var(--ink-soft); font-size: 11px; font-family: var(--font-sans); }
+.tl-int line { stroke: var(--navy-soft); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.tl-int text { fill: var(--navy); font-size: 11.5px; font-weight: 700; font-family: var(--font-sans); }
+.tl-dot { stroke: #fff; stroke-width: 1.5; }
+.tl-dot:hover { stroke: var(--navy); }
+.tl-filters { margin-top: 8px; gap: 8px; }
+.tl-split { margin: 10px 0 0; font-size: .92rem; }
+.tl-split b { color: var(--navy); font-size: 1rem; }
+
+/* ---------- Colonna destra della scheda edificio ---------- */
+.criteria-aside { padding-top: 14px; }
+.aside-sticky { position: sticky; top: calc(var(--header-h) + 14px); }
+@media (max-width: 1020px) {
+  .aside-sticky { position: static; }
+  .grid-entity > aside { order: 0; }
+}
+
+/* ---------- «Chiedi a chi ci ha vissuto» ---------- */
+.rc-card { padding-top: 16px; border-left: 4px solid var(--cat-immobile); }
+.rc-avail { margin: 2px 0 10px; }
+.rc-bands .row { gap: 6px; }
+.rc-bands label { display: block; margin-bottom: 4px; color: var(--ink-soft); }
+.rc-optin { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.rc-answers { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.rc-answer { margin: 0 0 8px; padding: 8px 12px; background: var(--paper); border-left: 3px solid var(--gold); border-radius: 0 var(--radius-s) var(--radius-s) 0; }
+.rc-answer p { margin: 0 0 2px; font-size: .92rem; white-space: pre-wrap; }
+.rc-answer footer { font-size: .78rem; }
+.rc-q { font-size: .98rem; margin: 10px 0 6px; white-space: pre-wrap; }
+.rc-delivery, .rc-question { padding-top: 14px; }
+.rc-profile .pill { margin-left: 6px; }

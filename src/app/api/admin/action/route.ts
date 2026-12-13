@@ -9,6 +9,7 @@ import { recomputeUtility } from "@/lib/server/utility";
 import { sendMail } from "@/lib/server/mailer";
 import { auditLog, securityLog } from "@/lib/server/audit";
 import { assertSameOrigin, readJson, handleError, fail } from "@/lib/server/http";
+import { grantCredits, creditBalance } from "@/lib/server/credits";
 import { spawn } from "child_process";
 
 type ActionBody = {
@@ -23,6 +24,7 @@ type ActionBody = {
   role?: string;
   categoryId?: string;
   days?: number;
+  amount?: number;
   geo?: { x?: number; y?: number };
 };
 
@@ -321,6 +323,62 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       }
 
+      /* ---- «Chiedi a chi ci ha vissuto»: moderazione con audit ---- */
+      case "resident-question.hide": {
+        // nasconde/ripristina una domanda: le consegne non ancora visibili non
+        // vengono mai mostrate (hiddenAt ferma tutto); lo staff vede l'esito
+        const actor = await requireStaff("mod.reports");
+        const q = await db.residentQuestion.findUnique({ where: { id: p.id } });
+        if (!q) return fail("Domanda non trovata.", 404);
+        const hide = !q.hiddenAt;
+        await db.residentQuestion.update({ where: { id: q.id }, data: { status: hide ? "closed" : (q.answersCount > 0 ? "answered" : "open"), hiddenAt: hide ? new Date() : null } });
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: hide ? "Domanda ex residenti nascosta" : "Domanda ex residenti ripristinata",
+          targetType: "resident-question", targetId: q.id,
+          reason: reason || (hide ? "Contenuto inadeguato o in violazione delle regole." : "Ripristino dopo revisione."),
+        });
+        return NextResponse.json({ ok: true });
+      }
+      case "resident-answer.hide": {
+        // nasconde/ripristina una risposta (anche quella pubblicata sulla
+        // scheda: hiddenAt la toglie dal blocco pubblico)
+        const actor = await requireStaff("mod.reviews");
+        const a = await db.residentAnswer.findUnique({ where: { id: p.id } });
+        if (!a) return fail("Risposta non trovata.", 404);
+        const hide = !a.hiddenAt;
+        await db.residentAnswer.update({ where: { id: a.id }, data: { hiddenAt: hide ? new Date() : null } });
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: hide ? "Risposta ex residente nascosta" : "Risposta ex residente ripristinata",
+          targetType: "resident-answer", targetId: a.id,
+          reason: reason || (hide ? "Contenuto inadeguato o dati personali non autorizzati." : "Ripristino dopo revisione."),
+        });
+        return NextResponse.json({ ok: true });
+      }
+      case "credit.grant": {
+        // registro dei crediti: concessione gestita dall'amministrazione
+        // (nessun pagamento in questa fase). L'utente è identificato dall'email.
+        const actor = await requireStaff("admin.users");
+        const amount = Math.min(1000, Math.max(1, Math.round(Number(p.amount) || 0)));
+        if (!amount) return fail("Quantità non valida (1–1000).");
+        if (reason.length < 10) return fail("Motivazione obbligatoria (almeno 10 caratteri).");
+        const email = String(p.email || "").trim().toLowerCase();
+        const u = email
+          ? await db.user.findUnique({ where: { email } })
+          : await db.user.findUnique({ where: { id: p.id || "" } });
+        if (!u) return fail("Utente non trovato con questa email.", 404);
+        const balance = await grantCredits({ userId: u.id, amount, note: reason });
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: `Crediti ex residenti concessi: ${amount}`,
+          targetType: "user", targetId: u.id, reason, isDemo: u.isDemo,
+        });
+        await sendMail(u.email, "Hai ricevuto crediti per le domande agli ex residenti",
+          `L'amministrazione ti ha concesso ${amount} ${amount === 1 ? "credito" : "crediti"}. Motivazione: ${reason}`);
+        return NextResponse.json({ ok: true, credits: balance });
+      }
+
       /* ---- schede e proposte ---- */
       case "proposal.approve": {
         const actor = await requireStaff("admin.entities");
@@ -568,6 +626,10 @@ Grazie! Puoi anche guadagnarti il Premium contribuendo con le indagini della com
         if (typeof s.paymentInstructions === "string") patch.paymentInstructions = s.paymentInstructions.trim().slice(0, 600);
         if (typeof s.adsEnabled === "boolean") patch.adsEnabled = s.adsEnabled;
         if (typeof s.adsClient === "string") patch.adsClient = s.adsClient.trim().slice(0, 40);
+        // «Chiedi a chi ci ha vissuto» (default spenta) e timeline della scheda
+        if (typeof s.residentContactEnabled === "boolean") patch.residentContactEnabled = s.residentContactEnabled;
+        const rcrd = num(s.residentContactRetentionDays, 0, 3650); if (rcrd != null) patch.residentContactRetentionDays = rcrd;
+        const tmr = num(s.timelineMinReviews, 1, 50); if (tmr != null) patch.timelineMinReviews = tmr;
         const settings = await updateSettings(patch);
         await auditLog({ actorId: actor.id, actorRole: actor.role, action: "Impostazione aggiornata", targetType: "settings", targetId: Object.keys(patch).join(","), reason: reason || null });
         return NextResponse.json({ ok: true, settings });

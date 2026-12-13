@@ -18,8 +18,10 @@ import { AdSlot } from "../chrome";
 import { iconSvg } from "../icons";
 import { OwnReviewActions } from "../own-review-actions";
 import { EntityMiniMap } from "../entity-mini-map";
-import { criterionShortLabel, type ZoneCoveragePayload } from "@/lib/map-criteria";
+import { criterionShortLabel, mapQualityColor, type ZoneCoveragePayload } from "@/lib/map-criteria";
+import { timelineStats, timelineAriaLabel } from "@/lib/server/timeline";
 import { ConsultantCard } from "./consulente";
+import { ResidentContactCard } from "./resident-contact";
 
 type ReviewItem = {
   id: string;
@@ -95,6 +97,36 @@ type EntityPayload = {
     n: number; mean: number | null; sufficient: boolean;
     crit: Record<string, number | null>;
   } | null;
+  // numero di esperienze verificate (intestazione della scheda edificio)
+  verifiedCount?: number;
+  // scheda tecnica degli edifici: anno di costruzione e ultimo intervento,
+  // con stato (Dichiarato · N conferme | Verificato) e fonte. Nessun dato
+  // personale: chi ha dichiarato resta lato server.
+  technical?: {
+    construction: FactPublic | null;
+    lastIntervention: FactPublic | null;
+    myContributed: { construction: boolean; lastIntervention: boolean };
+  } | null;
+  // «Recensioni nel tempo»: un punto {year, score} per indagine, all'anno
+  // dell'esperienza (mai la data esatta); soglia del back office per la
+  // frase «voto medio prima X → dopo Y»
+  timeline?: {
+    points: Array<{ year: number; score: number }>;
+    lastInterventionYear: number | null;
+    minPerSide: number;
+  } | null;
+  // blocco «Chiedi a chi ci ha vissuto»: null con l'impostazione spenta
+  // (default) o per le categorie diverse da immobile
+  residentContact?: {
+    availableCount: number | null; // visibile solo se almeno 3
+    someAvailable: boolean;
+    verifiedCount: number | null;
+    publishedAnswers: Array<{ id: string; role: string; text: string }>;
+    myCredits: number | null;
+    myReviewCount: number;
+    myOptIn: boolean;
+    askHint: { roleBlocked: boolean; cooldown: boolean; lowCredits: boolean };
+  } | null;
   reviews: ReviewItem[];
   teasers: ReviewItem[];
   hiddenCount: number;
@@ -106,7 +138,13 @@ type EntityPayload = {
   photos: { enabled: boolean; canView: boolean; viaContribution: boolean };
   votes: { enabled: boolean; canVote: boolean };
   utility: { enabled: boolean };
-  settings: { minReviews: number; rettificaDays: number };
+  settings: { minReviews: number; rettificaDays: number; timelineMinReviews?: number };
+};
+
+type FactPublic = {
+  year: number; label: string | null;
+  status: "dichiarato" | "verificato";
+  confirms: number; source: string | null;
 };
 
 // Scheda riservata agli utenti Premium: aggregati pubblici, testi integrali
@@ -245,11 +283,14 @@ const zoneCtxCache = new Map<string, { coverage: Record<string, ZoneCoveragePayl
  *  il contesto visivo, gli indicatori danno quello numerico — qualità
  *  percepita (voti della community) e copertura reale dei servizi entro
  *  500 m (OpenStreetMap, dall'endpoint del contesto zona). Null quando la
- *  scheda non sta in nessuna zona del catalogo. */
-function ZoneContextCard({ ent, zoneStats, isMapped }: {
+ *  scheda non sta in nessuna zona del catalogo. compact=true: nella colonna
+ *  di destra della scheda edificio i titoli non servono (il contenuto è
+ *  autoesplicativo) e le note di metodo restano nella scheda zona. */
+function ZoneContextCard({ ent, zoneStats, isMapped, compact }: {
   ent: EntityPayload["entity"];
   zoneStats: NonNullable<EntityPayload["zoneStats"]>;
   isMapped: boolean;
+  compact?: boolean;
 }) {
   const { boot } = useApp();
   const cached = zoneCtxCache.get(zoneStats.zoneId) ?? null;
@@ -283,23 +324,30 @@ function ZoneContextCard({ ent, zoneStats, isMapped }: {
     : null;
 
   return (
-    <section className="card mb2 zone-ctx-card">
+    <section className={`card mb2 zone-ctx-card${compact ? " zone-ctx-compact" : ""}`}>
       {showMap ? (
         <>
-          <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>Dov&apos;è e com&apos;è la zona</h2>
+          {compact ? null : (
+            <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>Dov&apos;è e com&apos;è la zona</h2>
+          )}
           <EntityMiniMap geo={ent.geo!} label={ent.name} />
-          <p className="small muted" style={{ margin: "6px 0 0" }}>
-            Punto indicativo sull&apos;indirizzo pubblico della scheda. Dalla posizione non si risale ad alcuna informazione sui recensori.
-          </p>
+          {compact ? null : (
+            <p className="small muted" style={{ margin: "6px 0 0" }}>
+              Punto indicativo sull&apos;indirizzo pubblico della scheda. Dalla posizione non si risale ad alcuna informazione sui recensori.
+            </p>
+          )}
         </>
       ) : null}
       {zoneCrit.length ? (
         <>
-          <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6, marginTop: showMap ? 14 : 0 }}>
-            <h3 style={{ margin: 0, fontSize: "1.02rem" }}>
-              La zona{zoneStats.name ? <>: <a href={zoneStats.entityId ? `#/zona/${zoneStats.entityId}` : "#/mappa"}>{zoneStats.name}</a></> : ""}
-            </h3>
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6, marginTop: showMap ? (compact ? 10 : 14) : 0 }}>
+            {compact ? null : (
+              <h3 style={{ margin: 0, fontSize: "1.02rem" }}>
+                La zona{zoneStats.name ? <>: <a href={zoneStats.entityId ? `#/zona/${zoneStats.entityId}` : "#/mappa"}>{zoneStats.name}</a></> : ""}
+              </h3>
+            )}
             <span className="pill pill-gray" title="Indagini pubblicate sulla scheda della zona: medie e conteggi, mai dati personali">
+              {compact && zoneStats.name ? <>{zoneStats.name}: </> : null}
               {zoneStats.n} {zoneStats.n === 1 ? "esperienza" : "esperienze"} nella zona{zoneStats.mean != null ? ` · ${fmt1(zoneStats.mean)}/10` : ""}
             </span>
           </div>
@@ -350,13 +398,15 @@ function ZoneContextCard({ ent, zoneStats, isMapped }: {
           </ul>
           <p className="mapx-caption">Copertura dei servizi entro 500 m (blu) · Qualità percepita nella zona (arancio)</p>
           {ctx && covSourceRow ? <p className="mapx-cov-src">{covSourceRow}</p> : null}
-          {zoneStats.n > 0 && !zoneStats.sufficient ? (
+          {zoneStats.n > 0 && !zoneStats.sufficient && !compact ? (
             <p className="small muted mb0">Voti ancora pochi: le medie della zona sono indicative.</p>
           ) : null}
-          <div className="row mt1">
-            {zoneStats.entityId ? <a className="btn btn-ghost btn-sm" href={`#/zona/${zoneStats.entityId}`}>Scheda della zona</a> : null}
-            <a className="btn btn-ghost btn-sm" href="#/mappa">Vedi sulla mappa</a>
-          </div>
+          {compact ? null : (
+            <div className="row mt1">
+              {zoneStats.entityId ? <a className="btn btn-ghost btn-sm" href={`#/zona/${zoneStats.entityId}`}>Scheda della zona</a> : null}
+              <a className="btn btn-ghost btn-sm" href="#/mappa">Vedi sulla mappa</a>
+            </div>
+          )}
         </>
       ) : null}
     </section>
@@ -368,6 +418,360 @@ function ZoneContextCard({ ent, zoneStats, isMapped }: {
 //     categoria + badge «Anonima» (il nickname non è mai arrivato al client);
 //   - flag ON: foto profilo + pseudonimo. Le iniziali restano sotto la
 //     foto: se l'immagine manca o non carica, restano visibili come riserva.
+/* ============================================================
+   RIDISEGNO DELLA SCHEDA DI EDIFICI E CONDOMINI (mobile-first
+   390 px, una colonna; desktop due colonne). I componenti qui
+   sotto servono solo alla categoria «immobile»: le altre schede
+   mantengono l'impaginazione di prima.
+   ============================================================ */
+
+/** Pulsante indietro: torna alla pagina precedente, con un piano
+ *  di riserva quando la cronologia è vuota (link diretto). */
+function BackButton({ fallback }: { fallback: string }) {
+  return (
+    <button type="button" className="scheda-back" aria-label="Torna indietro"
+      onClick={() => {
+        if (typeof window !== "undefined" && window.history.length > 1) window.history.back();
+        else window.location.hash = fallback;
+      }}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M15 5l-7 7 7 7" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
+/** Scheda tecnica: anno di costruzione e ultimo intervento (con tipo),
+ *  ciascuno con l'etichetta di stato («Dichiarato · N conferme» oppure
+ *  «Verificato») e la fonte. Dato mancante → invito a contribuire
+ *  («Aggiungi l'anno di costruzione»). Lo staff vede «Verifica» (con fonte),
+ *  la community «Confermo»: una conferma per utente, verificata lato server. */
+function TechnicalSheet({ ent, technical, isStaff, reload }: {
+  ent: EntityPayload["entity"];
+  technical: NonNullable<NonNullable<EntityPayload["technical"]>>;
+  isStaff: boolean;
+  reload: () => void | Promise<void>;
+}) {
+  const { user, toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState<{ mode: "declare" | "verify" | null; kind: "construction-year" | "last-intervention" }>({ mode: null, kind: "construction-year" });
+  const [year, setYear] = useState("");
+  const [label, setLabel] = useState("");
+  const [source, setSource] = useState("");
+  const currentYear = new Date().getFullYear();
+
+  const openDeclare = (kind: "construction-year" | "last-intervention") => {
+    setForm({ mode: "declare", kind });
+    setYear("");
+    setLabel("");
+    setSource("");
+  };
+  const openVerify = (kind: "construction-year" | "last-intervention", fact: FactPublic | null) => {
+    setForm({ mode: "verify", kind });
+    setYear(fact ? String(fact.year) : "");
+    setLabel(fact?.label ?? "");
+    setSource(fact?.source ?? "");
+  };
+
+  const send = async () => {
+    if (busy || !form.mode) return;
+    setBusy(true);
+    const res = await api<{ fact: FactPublic }>("/api/entity/technical", {
+      body: {
+        action: form.mode,
+        entityId: ent.id,
+        kind: form.kind,
+        year: Number(year),
+        label,
+        source,
+      },
+    });
+    setBusy(false);
+    if (res.ok) {
+      setForm({ mode: null, kind: "construction-year" });
+      toast(form.mode === "verify" ? "Dato verificato." : form.kind === "construction-year" ? "Anno di costruzione salvato." : "Ultimo intervento salvato.");
+      void reload();
+    } else {
+      toast(res.error, "err");
+    }
+  };
+
+  const confirmFact = async (kind: "construction-year" | "last-intervention", fact: FactPublic) => {
+    if (busy) return;
+    setBusy(true);
+    const res = await api("/api/entity/technical", {
+      body: { action: "declare", entityId: ent.id, kind, year: fact.year, label: fact.label ?? undefined },
+    });
+    setBusy(false);
+    if (res.ok) { toast("Conferma registrata."); void reload(); }
+    else toast(res.error, "err");
+  };
+
+  const factRow = (kind: "construction-year" | "last-intervention", fact: FactPublic | null, myContributed: boolean) => {
+    const name = kind === "construction-year" ? "Costruito nel" : "Ultimo intervento";
+    return (
+      <div className="tech-row" key={kind}>
+        <span className="tech-name">{name}</span>
+        {fact ? (
+          <>
+            <b className="tech-val">
+              {fact.year}
+              {fact.label ? <span className="tech-label"> — {fact.label}</span> : null}
+            </b>
+            <span className={`pill ${fact.status === "verificato" ? "pill-green" : "pill-amber"}`}>
+              {fact.status === "verificato" ? "Verificato" : `Dichiarato${fact.confirms ? ` · ${fact.confirms} ${fact.confirms === 1 ? "conferma" : "conferme"}` : ""}`}
+            </span>
+            {fact.status === "verificato" && fact.source ? <span className="tech-src">Fonte: {fact.source}</span> : null}
+          </>
+        ) : (
+          <span className="tech-missing">dato mancante</span>
+        )}
+        <span className="tech-actions">
+          {!fact && user ? (
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => openDeclare(kind)}>
+              {kind === "construction-year" ? "Aggiungi l'anno di costruzione" : "Aggiungi l'ultimo intervento"}
+            </button>
+          ) : null}
+          {fact && user && !myContributed && fact.status !== "verificato" ? (
+            <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => void confirmFact(kind, fact)}>Confermo</button>
+          ) : null}
+          {fact && isStaff ? (
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => openVerify(kind, fact)}>Verifica</button>
+          ) : null}
+        </span>
+      </div>
+    );
+  };
+
+  const t = technical;
+  return (
+    <section className="card mb2 tech-sheet" aria-label="Scheda tecnica">
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6 }}>
+        <h2 className="tech-title">Scheda tecnica</h2>
+        {!user ? <span className="small muted">accedi per aggiungere o confermare i dati</span> : null}
+      </div>
+      {factRow("construction-year", t.construction, t.myContributed.construction)}
+      {factRow("last-intervention", t.lastIntervention, t.myContributed.lastIntervention)}
+      {ent.priceStats ? (
+        <div className="tech-row tech-row-price">
+          <span className="tech-name">Prezzi dichiarati</span>
+          <b className="tech-val">{fmtInt(ent.priceStats.median)} <small>{ent.priceStats.unit}</small></b>
+          <span className="tech-src">mediana · {ent.priceStats.n} {ent.priceStats.n === 1 ? "dichiarazione" : "dichiarazioni"} · dato dichiarato, non verificato</span>
+        </div>
+      ) : null}
+      {!user && !t.construction ? (
+        <p className="small muted mb0" style={{ marginTop: 8 }}>L&apos;anno di costruzione ancora non c&apos;è: chi ha vissuto qui può aggiungerlo.</p>
+      ) : null}
+
+      {form.mode ? (
+        <Modal label={form.mode === "verify" ? "Verifica il dato tecnico" : "Aggiungi il dato tecnico"} onClose={() => setForm({ mode: null, kind: form.kind })}>
+          <div className="modal-head">
+            <h2>{form.mode === "verify" ? "Verifica il dato tecnico" : form.kind === "construction-year" ? "Aggiungi l'anno di costruzione" : "Aggiungi l'ultimo intervento"}</h2>
+            <button className="modal-close" onClick={() => setForm({ mode: null, kind: form.kind })} aria-label="Chiudi">×</button>
+          </div>
+          <p className="small muted">
+            {form.mode === "verify"
+              ? "Il dato viene marcato «Verificato» con la fonte che indichi (es. visura catastale, atto, documentazione di archivio)."
+              : "Il dato nasce «Dichiarato»: gli altri utenti potranno confermarlo e lo staff potrà verificarlo con una fonte."}
+          </p>
+          <form onSubmit={e => { e.preventDefault(); void send(); }}>
+            <div className="field">
+              <label htmlFor="tf-year">Anno (1200–{currentYear + 1})</label>
+              <input id="tf-year" type="number" min={1200} max={currentYear + 1} required value={year}
+                onChange={e => setYear(e.target.value)} placeholder="1998" />
+            </div>
+            {form.kind === "last-intervention" ? (
+              <div className="field">
+                <label htmlFor="tf-label">Tipo di intervento</label>
+                <input id="tf-label" required minLength={3} maxLength={80} value={label}
+                  onChange={e => setLabel(e.target.value)} placeholder="Impianti idraulici e serramenti" />
+                <span className="hint">Breve: es. «Impianti idraulici e serramenti», «facciata», «tetto».</span>
+              </div>
+            ) : null}
+            {form.mode === "verify" ? (
+              <div className="field">
+                <label htmlFor="tf-source">Fonte della verifica</label>
+                <input id="tf-source" maxLength={120} value={source}
+                  onChange={e => setSource(e.target.value)} placeholder="Visura catastale" />
+                <span className="hint">Mostrata nella scheda tecnica accanto a «Verificato».</span>
+              </div>
+            ) : null}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setForm({ mode: null, kind: form.kind })}>Annulla</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Salvo…" : "Salva"}</button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+    </section>
+  );
+}
+
+/** «Recensioni nel tempo»: linea del tempo in SVG, un punto per ogni
+ *  indagine, posizionato per ANNO dell'esperienza (mai la data esatta) e
+ *  sfalsato in verticale quando più punti cadono sullo stesso anno. Colori
+ *  blu-arancio come la mappa. Segno tratteggiato sull'anno dell'ultimo
+ *  intervento, filtri «Tutte / Prima del / Dal» con i conteggi e la frase
+ *  «voto medio prima X → dopo Y» solo se ogni lato raggiunge la soglia
+ *  configurata dal back office. Accessibilità: aria-label di sintesi e
+ *  elenco nascosto equivalente. */
+function ReviewsTimeline({ timeline }: { timeline: NonNullable<NonNullable<EntityPayload["timeline"]>> }) {
+  const [filter, setFilter] = useState<"all" | "before" | "after">("all");
+  const { points, lastInterventionYear, minPerSide } = timeline;
+  const stats = timelineStats(points, lastInterventionYear, minPerSide);
+  const ariaLabel = timelineAriaLabel(points, lastInterventionYear);
+
+  // geometria dell'SVG (viewBox 560×130): asse del tempo proporzionale
+  const W = 560, H = 130, PAD_X = 26, AXIS_Y = 96;
+  const years = points.map(p => p.year);
+  const minY = Math.min(...years), maxY = Math.max(...years);
+  const span = Math.max(1, maxY - minY);
+  const xOf = (year: number) => PAD_X + ((year - minY) / span) * (W - 2 * PAD_X);
+  // sfalsamento verticale per i punti dello stesso anno (fino a 4 corsie)
+  const laneOf = new Map<string, number>();
+  const yOf = (year: number) => {
+    const k = String(year);
+    const lane = laneOf.get(k) ?? 0;
+    laneOf.set(k, (lane + 1) % 4);
+    return 18 + lane * 17;
+  };
+  // etichette degli anni: massimo 6, spaziate
+  const labelYears: number[] = [];
+  const step = Math.max(1, Math.ceil(span / 5));
+  for (let y = minY; y <= maxY; y += step) labelYears.push(y);
+  if (labelYears[labelYears.length - 1] !== maxY) labelYears.push(maxY);
+
+  const visible = points.filter(p =>
+    filter === "all" ? true : filter === "before" ? p.year < (lastInterventionYear ?? 0) : p.year >= (lastInterventionYear ?? 0),
+  );
+
+  if (!points.length) return null;
+  return (
+    <section className="card mb2 tl-card" aria-label="Recensioni nel tempo">
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6 }}>
+        <h2 className="tech-title">Recensioni nel tempo</h2>
+        <span className="pill pill-gray">{points.length} {points.length === 1 ? "esperienza" : "esperienze"}</span>
+      </div>
+      <svg className="tl-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={ariaLabel}>
+        <line className="tl-axis" x1={PAD_X - 10} y1={AXIS_Y} x2={W - PAD_X + 10} y2={AXIS_Y} />
+        {labelYears.map(y => (
+          <g key={y} className="tl-tick">
+            <line x1={xOf(y)} y1={AXIS_Y - 4} x2={xOf(y)} y2={AXIS_Y + 4} />
+            <text x={xOf(y)} y={AXIS_Y + 17} textAnchor="middle">{y}</text>
+          </g>
+        ))}
+        {lastInterventionYear != null && lastInterventionYear >= minY && lastInterventionYear <= maxY ? (
+          <g className="tl-int">
+            <line x1={xOf(lastInterventionYear)} y1={10} x2={xOf(lastInterventionYear)} y2={AXIS_Y} />
+            <text x={xOf(lastInterventionYear)} y={9} textAnchor={xOf(lastInterventionYear) > W - 90 ? "end" : "middle"}>
+              Intervento {lastInterventionYear}
+            </text>
+          </g>
+        ) : null}
+        {laneOf.clear()}
+        {visible.map((p, i) => (
+          <circle key={i} className="tl-dot" cx={xOf(p.year)} cy={yOf(p.year)} r={6}
+            fill={mapQualityColor(p.score)}>
+            <title>{p.year}: {fmt1(p.score)}/10</title>
+          </circle>
+        ))}
+      </svg>
+      {/* elenco equivalente nascosto per screen reader */}
+      <ul className="sr-only">
+        {points.map((p, i) => <li key={i}>Anno {p.year}: voto {fmt1(p.score)} su 10</li>)}
+      </ul>
+      {lastInterventionYear != null ? (
+        <div className="row tl-filters" role="group" aria-label="Filtra le esperienze per periodo">
+          <button type="button" className={`chip chip-filter${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>
+            Tutte ({stats.counts.all})
+          </button>
+          <button type="button" className={`chip chip-filter${filter === "before" ? " on" : ""}`} onClick={() => setFilter("before")}>
+            Prima del {lastInterventionYear} ({stats.counts.before})
+          </button>
+          <button type="button" className={`chip chip-filter${filter === "after" ? " on" : ""}`} onClick={() => setFilter("after")}>
+            Dal {lastInterventionYear} ({stats.counts.after})
+          </button>
+        </div>
+      ) : null}
+      {stats.showSplit ? (
+        <p className="tl-split">
+          Voto medio prima del {lastInterventionYear}: <b>{fmt1(stats.beforeAvg)}</b> → dopo: <b>{fmt1(stats.afterAvg)}</b>
+        </p>
+      ) : null}
+      <p className="small muted mb0">Un punto per esperienza, posizionato sull&apos;anno in cui è stata vissuta. Voti bassi arancio, alti blu, come sulla mappa.</p>
+    </section>
+  );
+}
+
+/** Blocco delle indagini (con il gating Premium attuale): condiviso dalla
+ *  scheda edificio e dalle altre categorie. */
+function ReviewsBlock({ data, cat, ent, user, sortMode, setSortMode, onReport, load }: {
+  data: EntityPayload;
+  cat: { id: string; shortName: string };
+  ent: EntityPayload["entity"];
+  user: { id: string } | null;
+  sortMode: "recent" | "useful";
+  setSortMode: (m: "recent" | "useful") => void;
+  onReport: (id: string) => void;
+  load: () => void | Promise<void>;
+}) {
+  const sortedReviews = sortMode === "useful" && data.utility.enabled
+    ? [...data.reviews].sort((a, b) => {
+        const conf = (a.utility?.confirmed ? 1 : 0) - (b.utility?.confirmed ? 1 : 0);
+        if (conf !== 0) return -conf;
+        const ups = a.votes.up - b.votes.up;
+        if (ups !== 0) return -ups;
+        return b.createdAt.localeCompare(a.createdAt);
+      })
+    : data.reviews;
+  return (
+    <>
+      <AdSlot position="scheda-mid" />
+      <div className="section-head mt3">
+        <h2>{cat.isPerson ? "Recensioni verificate" : "Indagini della community"}</h2>
+        <span className="pill pill-gray">
+          {data.premium.locked ? data.publishedCount : data.reviews.length} pubblicate{data.hiddenCount ? ` · ${data.hiddenCount} nascoste dalla moderazione` : ""}
+        </span>
+        {data.utility.enabled && data.reviews.length > 1 ? (
+          <label className="small muted" htmlFor="ordina-indagini" style={{ whiteSpace: "nowrap" }}>
+            Ordina per{" "}
+            <select id="ordina-indagini" value={sortMode} onChange={e => setSortMode(e.target.value === "useful" ? "useful" : "recent")}
+              title="«Più utili» ordina per utilità confermata e voti ricevuti, mai per le stelle">
+              <option value="recent">Più recenti</option>
+              <option value="useful">Più utili per la community</option>
+            </select>
+          </label>
+        ) : null}
+      </div>
+      {data.premium.locked ? (
+        <PremiumLockedBox lockedCount={data.premium.lockedCount} daysPerReview={data.premium.daysPerReview} logged={!!user} />
+      ) : null}
+      {data.premium.locked && data.teasers.length ? (
+        <div className="grid">
+          <p className="small muted" style={{ marginTop: 10 }}>Anteprima: ultime {data.teasers.length} indagini, testo offuscato. Il resto è riservato.</p>
+          {data.teasers.map(r => <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} />)}
+        </div>
+      ) : null}
+      <div className="grid">
+        {data.premium.locked && data.reviews.length ? (
+          <p className="small muted" style={{ marginTop: 10 }}>Queste sono le tue indagini su questa scheda (sempre visibili a te):</p>
+        ) : null}
+        {sortedReviews.map(r => (
+          <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} onReport={onReport} onOwnDeleted={load} />
+        ))}
+        {!data.reviews.length && !data.teasers.length ? (
+          <p className="small muted">{cat.isPerson ? "Nessuna recensione pubblica al momento." : "Nessuna indagine: quella giusta potrebbe essere la tua."}</p>
+        ) : null}
+        {data.hiddenCount ? (
+          <div className="hidden-note">
+            {data.hiddenCount} {data.hiddenCount === 1 ? "indagine è stata nascosta" : "indagini sono state nascoste"} dopo una decisione di moderazione documentata (vedi <a href="#/moderazione">criteri e appello</a>).
+          </div>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 function AuthorIdentity({ r }: { r: ReviewItem }) {
   const { boot } = useApp();
   const cat = boot?.categories.find(c => c.id === r.authorCategory) || null;
@@ -462,6 +866,45 @@ function ReviewCard({ r, photos, votes, onReport, onOwnDeleted }: {
   );
 }
 
+/** Carte della colonna destra condivise dalle due impaginazioni. */
+function ContributeCard({ cat, ent, boot, sticky }: {
+  cat: { isPerson: boolean };
+  ent: EntityPayload["entity"];
+  boot: { settings: { premiumDaysPerReview: number; rettificaDays: number } };
+  sticky?: boolean;
+}) {
+  return (
+    <div className={`card mb2${sticky ? " aside-sticky" : ""}`}>
+      {cat.isPerson ? (
+        <>
+          <h3 style={{ marginTop: 0 }}>Vuoi recensire questa persona?</h3>
+          <p className="small">Servono due condizioni: un account verificato e un&apos;<b>esperienza registrata</b> su ZoomZoom, che arriva dall&apos;invito email di un soggetto verificato oppure dalla verifica documentale della tua esperienza.</p>
+          <a className="btn btn-primary btn-block" href="#/verifica-esperienza">Verifica la tua esperienza</a>
+        </>
+      ) : (
+        <>
+          <h3 style={{ marginTop: 0 }}>Hai vissuto questo posto?</h3>
+          <p className="small">Per immobili e zone <b>non serve nessun invito</b>: dichiara la tua esperienza e pubblica. Ogni indagine vale <b>{boot.settings.premiumDaysPerReview} giorni di Premium</b>; con una foto alleghi anche la prova e sblocchi le foto di tutti.</p>
+          <a className="btn btn-primary btn-block" href={`#/recensione?entity=${ent.id}`}>Scrivi la tua indagine</a>
+          {ent.categoryId === "immobile" ? <p className="small muted mt1 mb0" style={{ textAlign: "center" }}>oppure <a href="#/recensione">cerca / aggiungi un altro immobile</a></p> : null}
+        </>
+      )}
+      <p className="small muted mt2 mb0">Una sola indagine per esperienza; aggiornabile con rettifica motivata entro {boot.settings.rettificaDays} giorni.</p>
+    </div>
+  );
+}
+
+function SchedaProblemsCard({ onDispute }: { onDispute: () => void }) {
+  return (
+    <div className="card mb2">
+      <h3 style={{ marginTop: 0 }}>Problemi con la scheda?</h3>
+      <p className="small mb1">Errori di associazione, contenuti illeciti o dati personali non autorizzati si possono segnalare o contestare: ogni richiesta è tracciata.</p>
+      <button className="btn btn-ghost btn-block mb1" onClick={onDispute}>Contesta l&apos;associazione</button>
+      <p className="small muted mb0">Le indagini si segnalano dal pulsante &quot;Segnala&quot; presente su ciascuna (serve un account). <a href="#/moderazione">Come funziona la moderazione</a>.</p>
+    </div>
+  );
+}
+
 export function EntityView({ id }: { id: string }) {
   const { boot, user, toast } = useApp();
   const [data, setData] = useState<EntityPayload | null>(null);
@@ -488,16 +931,115 @@ export function EntityView({ id }: { id: string }) {
   const ent = data.entity;
   const zoneName = ent.zoneId ? boot.zones.find(z => z.id === ent.zoneId)?.name : null;
   const st = ent.stats;
-  const sortedReviews = sortMode === "useful" && data.utility.enabled
-    ? [...data.reviews].sort((a, b) => {
-        const conf = (a.utility?.confirmed ? 1 : 0) - (b.utility?.confirmed ? 1 : 0);
-        if (conf !== 0) return -conf;
-        const ups = a.votes.up - b.votes.up;
-        if (ups !== 0) return -ups;
-        return b.createdAt.localeCompare(a.createdAt);
-      })
-    : data.reviews;
+  const isBuilding = cat.id === "immobile";
+  const isStaff = !!user && ["moderator", "admin", "superadmin"].includes(user.role);
 
+  /* ---- RIDISEGNO: scheda di edifici e condomini (mobile-first 390 px,
+     una sola colonna; desktop due colonne con i contenuti a sinistra e a
+     destra mappa + criteri + l'invito a contribuire, come nello schema
+     concordato). Le altre categorie mantengono l'impaginazione di prima. ---- */
+  if (isBuilding) {
+    const verifiedCount = data.verifiedCount ?? 0;
+    return (
+      <>
+        <div className="container scheda-building">
+          {/* 1) Intestazione: indietro, nome, indirizzo e quartiere, numero di
+              esperienze e di verificate, voto in un riquadro */}
+          <header className="scheda-head">
+            <BackButton fallback={`#/categoria/${cat.id}`} />
+            <div className="scheda-head-txt">
+              <h1>{ent.name}{" "}
+                <span style={{ whiteSpace: "nowrap" }}>
+                  {ent.isDemo ? <DemoChip /> : null}
+                  {ent.verifiedBusiness ? <span className="pill pill-blue">Soggetto verificato</span> : null}
+                </span>
+              </h1>
+              <p className="scheda-sub">
+                {ent.address ? [ent.address, ent.streetNumber].filter(Boolean).join(" ") : ent.subtitle}
+                {zoneName ? <> · <a href={`#/zona/ent_z_${ent.zoneId}`}>{zoneName}</a></> : null}
+                {data.links?.administrator ? (
+                  <> · Amministrato da <a href={`#/scheda/${data.links.administrator.id}`}><b>{data.links.administrator.name}</b></a></>
+                ) : null}
+              </p>
+              <p className="scheda-counts">
+                {st.n === 1 ? "1 esperienza" : `${st.n} esperienze`}{verifiedCount ? ` · ${verifiedCount} ${verifiedCount === 1 ? "verificata" : "verificate"}` : ""}
+              </p>
+            </div>
+            <div className={`scheda-score${st.mean == null ? " na" : ""}`} role="img"
+              aria-label={st.mean == null ? "Nessun voto" : `Voto medio ${fmt1(st.mean)} su 10`}>
+              <b>{st.mean == null ? "—" : fmt1(st.mean)}</b><span>/10</span>
+            </div>
+          </header>
+
+          <div className="grid grid-entity">
+            <div>
+              {/* 2) Scheda tecnica: anno di costruzione e ultimo intervento */}
+              {data.technical ? (
+                <TechnicalSheet ent={ent} technical={data.technical} isStaff={isStaff} reload={load} />
+              ) : null}
+              {/* 3) Recensioni nel tempo: timeline SVG per anno dell'esperienza */}
+              {data.timeline && data.timeline.points.length ? (
+                <ReviewsTimeline timeline={data.timeline} />
+              ) : null}
+              {/* 5) posto riservato al blocco «Chiedi a chi ci ha vissuto»:
+                  il componente si carica solo con residentContactEnabled attiva
+                  (default spenta), altrimenti qui non compare nulla */}
+              {data.residentContact ? (
+                <ResidentContactCard rc={data.residentContact} entityId={ent.id} reload={load} />
+              ) : null}
+              {data.certified ? (
+                <section className="card mb2" style={{ borderLeft: "4px solid var(--ok, #059669)" }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6 }}>
+                    <h2 style={{ margin: 0, fontSize: "1.1rem" }}>Indagine professionale certificata</h2>
+                    <span className="pill pill-green">relazione consegnata</span>
+                  </div>
+                  <p className="small" style={{ marginTop: 6, marginBottom: 0 }}>
+                    <b>{data.certified.title}</b> · {data.certified.kind} di <b>{data.certified.consultantName}</b> ({data.certified.consultantProfession}), consegnata il {new Date(data.certified.deliveredAt).toLocaleDateString("it-IT")}.
+                  </p>
+                  {data.certified.summary ? (
+                    <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}><b>Sintesi dell&apos;esito:</b> {data.certified.summary}</p>
+                  ) : null}
+                </section>
+              ) : null}
+              {st.n === 0 ? (
+                <Alert kind="info">Ancora nessuna indagine: questa scheda non ha medie o classifiche. Puoi essere il primo a contribuire.</Alert>
+              ) : null}
+              {/* 4) le sezioni esistenti: recensioni con il gating attuale */}
+              <ReviewsBlock data={data} cat={cat} ent={ent} user={user} sortMode={sortMode} setSortMode={setSortMode} onReport={setReportFor} load={load} />
+            </div>
+            <aside>
+              {/* mappa dell'immobile e indicatori della zona: titoli tolti,
+                  il contenuto è autoesplicativo */}
+              {data.zoneStats ? (
+                <ZoneContextCard ent={ent} zoneStats={data.zoneStats} isMapped={cat.isMapped} compact />
+              ) : cat.isMapped && ent.geo ? (
+                <section className="card mb2 zone-ctx-card zone-ctx-compact">
+                  <EntityMiniMap geo={ent.geo} label={ent.name} />
+                </section>
+              ) : null}
+              {/* criteri della categoria: senza titolo, le etichette sono le righe */}
+              {st.n > 0 ? (
+                <section className="card mb2 criteria-aside" aria-label="Criteri specifici di questa categoria">
+                  <CriteriaBars criteria={cat.criteria} stats={st} />
+                </section>
+              ) : null}
+              {/* quota ufficiale: SOLO il servizio dell'Agenzia delle Entrate */}
+              <p style={{ margin: "0 0 14px" }}>
+                <a className="mapx-omi" href={OMI_URL} target="_blank" rel="noopener noreferrer">Controlla la quotazione OMI ufficiale di questa zona<span aria-hidden="true"> ↗</span></a>
+              </p>
+              {/* scheda fissa con l'invito a contribuire */}
+              <ContributeCard cat={cat} ent={ent} boot={boot} sticky />
+              <SchedaProblemsCard onDispute={() => setDisputeOpen(true)} />
+            </aside>
+          </div>
+        </div>
+        {disputeOpen ? <DisputeModal entityId={ent.id} onClose={() => setDisputeOpen(false)} /> : null}
+        {reportFor ? <ReportModal reviewId={reportFor} onClose={() => setReportFor(null)} onDone={() => { setReportFor(null); toast("Segnalazione inviata: stato consultabile dal tuo profilo."); }} /> : null}
+      </>
+    );
+  }
+
+  /* ---- impaginazione delle altre categorie (invariata) ---- */
   return (
     <>
       <Crumbs items={[{ label: "Home", href: "#/" }, { label: cat.shortName, href: `#/categoria/${cat.id}` }, { label: ent.name }]} />
@@ -614,73 +1156,11 @@ export function EntityView({ id }: { id: string }) {
               <Alert kind="info">Ancora nessuna indagine: questa scheda non ha medie o classifiche. {cat.isPerson ? "" : "Puoi essere il primo a contribuire."}</Alert>
             )}
             <MethodNoteBox />
-            <AdSlot position="scheda-mid" />
-            <div className="section-head mt3">
-              <h2>{cat.isPerson ? "Recensioni verificate" : "Indagini della community"}</h2>
-              <span className="pill pill-gray">
-                {data.premium.locked ? data.publishedCount : data.reviews.length} pubblicate{data.hiddenCount ? ` · ${data.hiddenCount} nascoste dalla moderazione` : ""}
-              </span>
-              {data.utility.enabled && data.reviews.length > 1 ? (
-                <label className="small muted" htmlFor="ordina-indagini" style={{ whiteSpace: "nowrap" }}>
-                  Ordina per{" "}
-                  <select id="ordina-indagini" value={sortMode} onChange={e => setSortMode(e.target.value === "useful" ? "useful" : "recent")}
-                    title="«Più utili» ordina per utilità confermata e voti ricevuti, mai per le stelle">
-                    <option value="recent">Più recenti</option>
-                    <option value="useful">Più utili per la community</option>
-                  </select>
-                </label>
-              ) : null}
-            </div>
-            {data.premium.locked ? (
-              <PremiumLockedBox lockedCount={data.premium.lockedCount} daysPerReview={data.premium.daysPerReview} logged={!!user} />
-            ) : null}
-            {data.premium.locked && data.teasers.length ? (
-              <div className="grid">
-                <p className="small muted" style={{ marginTop: 10 }}>Anteprima: ultime {data.teasers.length} indagini, testo offuscato. Il resto è riservato.</p>
-                {data.teasers.map(r => <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} />)}
-              </div>
-            ) : null}
-            <div className="grid">
-              {data.premium.locked && data.reviews.length ? (
-                <p className="small muted" style={{ marginTop: 10 }}>Queste sono le tue indagini su questa scheda (sempre visibili a te):</p>
-              ) : null}
-              {sortedReviews.map(r => (
-                <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} onReport={setReportFor} onOwnDeleted={load} />
-              ))}
-              {!data.reviews.length && !data.teasers.length ? (
-                <p className="small muted">{cat.isPerson ? "Nessuna recensione pubblica al momento." : "Nessuna indagine: quella giusta potrebbe essere la tua."}</p>
-              ) : null}
-              {data.hiddenCount ? (
-                <div className="hidden-note">
-                  {data.hiddenCount} {data.hiddenCount === 1 ? "indagine è stata nascosta" : "indagini sono state nascoste"} dopo una decisione di moderazione documentata (vedi <a href="#/moderazione">criteri e appello</a>).
-                </div>
-              ) : null}
-            </div>
+            <ReviewsBlock data={data} cat={cat} ent={ent} user={user} sortMode={sortMode} setSortMode={setSortMode} onReport={setReportFor} load={load} />
           </div>
           <aside>
-            <div className="card mb2">
-              {cat.isPerson ? (
-                <>
-                  <h3 style={{ marginTop: 0 }}>Vuoi recensire questa persona?</h3>
-                  <p className="small">Servono due condizioni: un account verificato e un&apos;<b>esperienza registrata</b> su ZoomZoom, che arriva dall&apos;invito email di un soggetto verificato oppure dalla verifica documentale della tua esperienza.</p>
-                  <a className="btn btn-primary btn-block" href="#/verifica-esperienza">Verifica la tua esperienza</a>
-                </>
-              ) : (
-                <>
-                  <h3 style={{ marginTop: 0 }}>Hai vissuto questo posto?</h3>
-                  <p className="small">Per immobili e zone <b>non serve nessun invito</b>: dichiara la tua esperienza e pubblica. Ogni indagine vale <b>{boot.settings.premiumDaysPerReview} giorni di Premium</b>; con una foto alleghi anche la prova e sblocchi le foto di tutti.</p>
-                  <a className="btn btn-primary btn-block" href={`#/recensione?entity=${ent.id}`}>Scrivi la tua indagine</a>
-                  {ent.categoryId === "immobile" ? <p className="small muted mt1 mb0" style={{ textAlign: "center" }}>oppure <a href="#/recensione">cerca / aggiungi un altro immobile</a></p> : null}
-                </>
-              )}
-              <p className="small muted mt2 mb0">Una sola indagine per esperienza; aggiornabile con rettifica motivata entro {boot.settings.rettificaDays} giorni.</p>
-            </div>
-            <div className="card mb2">
-              <h3 style={{ marginTop: 0 }}>Problemi con la scheda?</h3>
-              <p className="small mb1">Errori di associazione, contenuti illeciti o dati personali non autorizzati si possono segnalare o contestare: ogni richiesta è tracciata.</p>
-              <button className="btn btn-ghost btn-block mb1" onClick={() => setDisputeOpen(true)}>Contesta l&apos;associazione</button>
-              <p className="small muted mb0">Le indagini si segnalano dal pulsante &quot;Segnala&quot; presente su ciascuna (serve un account). <a href="#/moderazione">Come funziona la moderazione</a>.</p>
-            </div>
+            <ContributeCard cat={cat} ent={ent} boot={boot} />
+            <SchedaProblemsCard onDispute={() => setDisputeOpen(true)} />
           </aside>
         </div>
       </div>

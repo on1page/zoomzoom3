@@ -1,5 +1,5 @@
 // ZoomZoom — schema del database (Prisma + SQLite)
-// N ota: SQLite non supporta array o enum nativi: i valori enumerati sono
+// Nota: SQLite non supporta array o enum nativi: i valori enumerati sono
 // validati a livello applicativo (src/lib/validation.ts) e i JSON sono serializzati.
 
 generator client {
@@ -76,6 +76,19 @@ model User {
   // ordini di abbonamento Premium (percorso ② del modello D11: chi non
   // contribuisce paga il piano Silver/Gold/Platinum)
   subscriptionOrders SubscriptionOrder[] @relation("subscriptionOrders")
+  // scheda tecnica degli immobili: dichiarazioni e conferme della community
+  factDeclarations   BuildingFact[]   @relation("factDeclarer")
+  factConfirms       BuildingFactConfirm[]
+  // «Chiedi a chi ci ha vissuto»: registro delle domande, consegne,
+  // risposte, blocchi e disponibilità a rispondere (ex residenti)
+  residentQuestions  ResidentQuestion[]  @relation("residentQuestions")
+  residentDeliveries ResidentDelivery[]  @relation("residentDeliveries")
+  residentAnswers    ResidentAnswer[]     @relation("residentAnswers")
+  residentBlocksGiven ResidentBlock[]     @relation("residentBlocksGiven")
+  residentBlocksGot  ResidentBlock[]       @relation("residentBlocksGot")
+  residentAvailabilities ResidentAvailability[]
+  // registro dei crediti per le domande agli ex residenti
+  creditEntries      CreditEntry[]
 
   @@index([role])
 }
@@ -250,6 +263,13 @@ model Entity {
   // chi gestisce un immobile… direzione: from → to secondo il tipo
   linksFrom   EntityLink[] @relation("linksFrom")
   linksTo     EntityLink[] @relation("linksTo")
+  // scheda tecnica: un dato attivo per tipo (anno di costruzione, ultimo
+  // intervento) con conferme della community e verifica dello staff
+  technicalFacts BuildingFact[]
+  // registro delle residenze con opt-in «disponibile a rispondere» e
+  // domande degli ex residenti ricevute su questa scheda
+  residentAvailabilities ResidentAvailability[]
+  residentQuestions ResidentQuestion[]
 
   @@index([categoryId, status])
   @@index([zoneId])
@@ -851,4 +871,193 @@ model SubscriptionOrder {
 
   @@index([userId])
   @@index([status])
+}
+
+/* ============================================================
+   SCHEDA TECNICA DEGLI IMMOBILI — anno di costruzione e ultimo
+   intervento. Un dato attivo per scheda e per tipo: nasce
+   dichiarato da un utente, cresce con le conferme degli altri
+   («Dichiarato · N conferme») e lo staff può marcarlo «Verificato»
+   indicando la fonte. Nessun dato personale nelle API pubbliche:
+   il legame con chi ha dichiarato resta lato server (SetNull alla
+   cancellazione dell'account).
+   ============================================================ */
+
+model BuildingFact {
+  id           String    @id @default(cuid())
+  entityId     String
+  entity       Entity    @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  // construction-year | last-intervention (validazione applicativa)
+  kind         String
+  year         Int
+  // per kind=last-intervention: tipo breve dell'intervento
+  label        String?
+  // dichiarato | verificato (validazione applicativa)
+  status       String    @default("dichiarato")
+  confirmCount Int       @default(0)
+  // fonte del dato mostrata nella scheda tecnica
+  source       String?
+  createdById  String?
+  creator      User?     @relation("factDeclarer", fields: [createdById], references: [id], onDelete: SetNull)
+  verifiedById String?
+  verifiedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  confirms BuildingFactConfirm[]
+
+  @@unique([entityId, kind])
+  @@index([entityId])
+}
+
+// conferma di un dato tecnico da parte di un utente: una sola per utente
+model BuildingFactConfirm {
+  id        String       @id @default(cuid())
+  factId    String
+  fact      BuildingFact @relation(fields: [factId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime     @default(now())
+
+  @@unique([factId, userId])
+}
+
+/* ============================================================
+   «CHIEDI A CHI CI HA VISSUTO» — dietro l'impostazione
+   residentContactEnabled (default SPENTA, modificabile dal back
+   office). Chi cerca casa chiede agli ex residenti del registro
+   (recensione pubblicata sulla scheda + opt-in «disponibile a
+   rispondere»). Privacy strutturale: nessuna API espone chi
+   riceve una domanda né chi scrive una risposta; i legami utente
+   restano lato server e lo staff accede solo per moderazione,
+   con audit. Fasce temporali fisse (ultimi 3, 5, 10 anni, tutti):
+   mai date libere, mai conteggi per fascia visibili a chi chiede.
+   ============================================================ */
+
+// disponibilità a rispondere per chi ha pubblicato un'indagine su una scheda
+model ResidentAvailability {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entityId  String
+  entity    Entity   @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  optIn     Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, entityId])
+  @@index([entityId, optIn])
+}
+
+model ResidentQuestion {
+  id          String    @id @default(cuid())
+  entityId    String
+  entity      Entity    @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  askerId     String
+  asker       User      @relation("residentQuestions", fields: [askerId], references: [id], onDelete: Cascade)
+  // 3 | 5 | 10 | 0 (= tutti gli anni) — fasce fisse
+  bandYears   Int
+  // testo della domanda, max 500 caratteri, controllo automatico anti-contatto
+  text        String
+  // open | answered | expired | refunded | closed (staff)
+  status      String    @default("open")
+  answersCount Int      @default(0)
+  // scade dopo 7 giorni: nessuna risposta → credito rimborsato
+  expiresAt   DateTime
+  refundedAt  DateTime?
+  // segnalazione della domanda da parte di un destinatario
+  reportedReason String?
+  reportedAt  DateTime?
+  // staff: domanda nascosta in moderazione (non consegnata ulteriormente)
+  hiddenAt    DateTime?
+  createdAt   DateTime  @default(now())
+
+  deliveries ResidentDelivery[]
+  answers    ResidentAnswer[]
+
+  @@index([entityId, askerId, createdAt])
+  @@index([status, expiresAt])
+}
+
+// consegna di una domanda a un ex residente disponibile. Con 3 o più
+// destinatari nella fascia: invio normale (mode=normal). Con 1 o 2: la
+// domanda è PROPOSTA a ciascuno (mode=proposal) e vale solo se quel
+// destinatario accetta quella singola richiesta. Le notifiche sono
+// raggruppate e visibili dopo un ritardo casuale di 1-24 ore.
+model ResidentDelivery {
+  id          String          @id @default(cuid())
+  questionId  String
+  question    ResidentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   User            @relation("residentDeliveries", fields: [recipientId], references: [id], onDelete: Cascade)
+  mode        String
+  // pending | accepted | refused | ignored
+  status      String          @default("pending")
+  acceptedAt  DateTime?
+  refusedAt   DateTime?
+  ignoredAt   DateTime?
+  // la domanda diventa visibile al destinatario da quest'ora (ritardo 1-24 h)
+  notifiedAt  DateTime
+  // prima email di notifica inviata (una sola, raggruppata per domanda)
+  notifiedEmailAt DateTime?
+  createdAt   DateTime        @default(now())
+
+  @@unique([questionId, recipientId])
+  @@index([recipientId, status])
+}
+
+// risposta PRIVATA di un ex residente: visibile solo a chi ha chiesto.
+// Il rispondente può scegliere di pubblicarla anche sulla scheda
+// (publishOnCard): in quel caso compare solo con l'etichetta del ruolo,
+// MAI con il nome. Il legame risposta-utente non compare in alcuna API.
+model ResidentAnswer {
+  id            String          @id @default(cuid())
+  questionId    String
+  question      ResidentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  responderId   String
+  responder     User            @relation("residentAnswers", fields: [responderId], references: [id], onDelete: Cascade)
+  // ex-inquilino | ex-residente-proprietario (etichetta pubblica, mai il nome)
+  role          String
+  text          String
+  publishOnCard Boolean         @default(false)
+  reportedReason String?
+  reportedAt    DateTime?
+  hiddenAt      DateTime?
+  createdAt     DateTime        @default(now())
+
+  @@index([questionId])
+  @@index([responderId])
+}
+
+// blocco di chi chiede da parte di un destinatario: le domande future di
+// quell'utente non vengono più consegnate a chi ha bloccato.
+model ResidentBlock {
+  id            String   @id @default(cuid())
+  userId        String   // chi blocca (destinatario)
+  user          User     @relation("residentBlocksGiven", fields: [userId], references: [id], onDelete: Cascade)
+  blockedUserId String   // chi viene bloccato (chiedente)
+  blockedUser   User     @relation("residentBlocksGot", fields: [blockedUserId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now())
+
+  @@unique([userId, blockedUserId])
+}
+
+/* Registro dei crediti per le domande agli ex residenti — nessuna
+   integrazione di pagamento in questa fase: concessione (staff),
+   consumo (una domanda = un credito) e rimborso automatico se entro
+   7 giorni nessuno risponde o nessuno accetta. Il saldo è la somma
+   dei movimenti; ogni movimento è tracciato con riferimento. */
+model CreditEntry {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // grant | consume | refund
+  kind      String
+  amount    Int      // +N concessione/rimborso, -1 consumo
+  note      String?
+  refType   String?  // resident-question | admin
+  refId     String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([refType, refId])
 }

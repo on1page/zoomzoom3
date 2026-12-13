@@ -16,6 +16,7 @@ import { InviteView, ProposeView, SubjectAreaView, UpdateReviewView, VerifyExper
 import { WriteReviewOpenView } from "@/components/views/write-review-open";
 import { ConsulenteView, ConsulenteRequestFormView, ConsulenteRequestsView, IndagineProView } from "@/components/views/consulente";
 import { SubscriptionView } from "@/components/views/abbonamento";
+import { ResidentContactPage } from "@/components/views/resident-contact";
 import { AdminView } from "@/components/admin/admin";
 
 function Router() {
@@ -52,6 +53,7 @@ function Router() {
       case "profilo": return <ProfileView />;
       case "profilo-inviti": return <ProfileInvitesView />;
       case "profilo-impostazioni": return <ProfileSettingsView />;
+      case "domande-residenti": return <ResidentContactPage />;
       case "invito": return segs[1] ? <InviteView token={segs[1]} /> : <NotFoundView />;
       case "scrivi": return segs[1] ? <WriteReviewView expId={segs[1]} /> : <NotFoundView />;
       case "recensione": return <WriteReviewOpenView presetEntityId={route.params.entity} />;
