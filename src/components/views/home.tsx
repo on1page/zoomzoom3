@@ -1,6 +1,8 @@
 "use client";
-// ZoomZoom — home: hero con ricerca, mappa delle reputazioni, come funziona,
-// categorie recensibili, top 3 e sezione imparzialità.
+// ZoomZoom — home essenziale: la ricerca viene prima di tutto, le spiegazioni
+// dopo, e ogni sezione si legge in una riga. La mappa e le classifiche restano
+// sotto l'hero; la verifica è spiegata in tre battute con il collegamento
+// esteso alla pagina dedicata.
 import { useState } from "react";
 import { useApp } from "@/lib/client/store";
 import { navigate } from "@/lib/client/router";
@@ -12,8 +14,22 @@ import { EntityCard, type EntCardData } from "../ui-kit";
 import { useEffect } from "react";
 
 type SearchRow = {
-  entity: { id: string; name: string; categoryId: string; subtitle: string | null; address: string | null; zoneId: string | null; verifiedBusiness: boolean; isDemo: boolean };
+  // righe piatte, come le restituisce /api/public/rankings
+  entityId: string; name: string; subtitle: string | null; zoneId: string | null;
+  isDemo: boolean; verifiedBusiness?: boolean;
   n: number; mean: number | null; weighted: number | null; sufficient: boolean;
+};
+
+// una riga per categoria: chi la incontra capisce subito cosa contiene
+const CAT_TAG: Record<string, string> = {
+  immobile: "Appartamenti e case: chi ci ha vissuto racconta.",
+  zona: "Città e quartieri: servizi, trasporti, sicurezza.",
+  proprietario: "Chi affitta: contratto, manutenzione, deposito.",
+  affittuario: "Chi vive in affitto: pagamenti e cura degli spazi.",
+  amministratore: "Condomini: conti, parti comuni, assemblee.",
+  agenzia: "Intermediazione: trasparenza e gestione della pratica.",
+  ditta: "Artigiani e imprese: qualità, tempi, preventivi.",
+  consulente: "Periti e tecnici: perizie e valutazioni.",
 };
 
 export function HomeView() {
@@ -53,8 +69,8 @@ export function HomeView() {
     if (!section || !section.rows.length) return null;
     const rows = section.rows.filter(x => x.n > 0).slice(0, 3).map(x => ({
       entity: {
-        id: x.entityId, name: x.name, categoryId: catId, subtitle: null,
-        address: null, zoneId: x.zoneId, verifiedBusiness: (x as { verifiedBusiness?: boolean }).verifiedBusiness || false,
+        id: x.entityId, name: x.name, categoryId: catId, subtitle: x.subtitle,
+        address: null, zoneId: x.zoneId, verifiedBusiness: x.verifiedBusiness || false,
         isDemo: x.isDemo,
       },
       n: x.n, mean: x.mean, sufficient: x.sufficient,
@@ -83,28 +99,23 @@ export function HomeView() {
     <>
       <section className="hero">
         <div className="container">
-          <h1>Indagini <em>della community</em> su case, zone e servizi della casa</h1>
-          <p className="lead">{boot.settings.heroSub}</p>
-          <div className="hero-box">
+          <h1>Cerca la reputazione di <em>case, zone e servizi della casa</em></h1>
+          <div className="hero-search">
             <form className="searchbar" role="search" onSubmit={submitSearch}>
-              <input type="search" placeholder="Cerca un immobile, una zona, un professionista…"
+              <input type="search" placeholder="Cerca un indirizzo, una zona, un professionista…"
                 aria-label="Cerca su ZoomZoom" value={q} onChange={e => setQ(e.target.value)} />
               <select aria-label="Categoria" value={cat} onChange={e => setCat(e.target.value)}>
                 <option value="">Tutte le categorie</option>
                 {cats.map(c => <option key={c.id} value={c.id}>{c.shortName}</option>)}
               </select>
-              <button className="btn btn-primary" type="submit">Cerca</button>
+              <button className="btn btn-hero-primary" type="submit">Cerca</button>
             </form>
-            <div className="hero-badges">
-              <span className="hero-badge"><CheckSvg /> Immobili e zone: indagini aperte a tutti</span>
-              <span className="hero-badge"><CheckSvg /> Persone: solo con esperienza verificata</span>
-              <span className="hero-badge"><CheckSvg /> Un&apos;indagine per esperienza</span>
-              <span className="hero-badge"><CheckSvg /> Consultazione libera, senza registrazione</span>
-            </div>
-            <div className="row mt2" style={{ alignItems: "center", flexWrap: "wrap" }}>
-              <a className="btn btn-primary" href="#/recensione">Scrivi la tua indagine</a>
-              <span className="small muted">Basta l&apos;indirizzo: +{boot.settings.premiumDaysPerReview} giorni Premium per ogni contributo pubblicato</span>
-            </div>
+            <a className="btn btn-hero-cta" href="#/recensione">Scrivi un indirizzo</a>
+          </div>
+          <p className="hero-note">Basta l&apos;indirizzo: +{boot.settings.premiumDaysPerReview} giorni Premium per ogni contributo pubblicato.</p>
+          <div className="hero-badges">
+            <span className="hero-badge"><CheckSvg /> Consultazione libera, senza registrazione</span>
+            <span className="hero-badge"><CheckSvg /> Un&apos;indagine per esperienza reale</span>
           </div>
         </div>
       </section>
@@ -116,7 +127,7 @@ export function HomeView() {
           <div className="section-head">
             <div>
               <h2>La mappa delle reputazioni</h2>
-              <p className="sub">Tutto il territorio italiano su cartografia MapTiler minimale: regioni e province colorate per reputazione e, zoomando, la suddivisione in tutti i comuni d&apos;Italia (confini ISTAT), colorati dove la community ha già indagato. Medie aggregate per città e punti colorati per fascia di punteggio. I pulsanti «Criterio» ricolorano il territorio per Servizi, Trasporti, Sicurezza, Verde e aria, Costi della vita. I contenuti delle città demo sono dati fittizi.</p>
+              <p className="sub">Tutto il Paese colorato per reputazione: regioni, province e comuni.</p>
             </div>
             <a className="btn btn-ghost btn-sm" href="#/mappa">Apri la mappa completa</a>
           </div>
@@ -124,23 +135,14 @@ export function HomeView() {
             <MapViewport />
             <MapLegend />
           </div>
-          <p className="small muted mt2 mb0">Dalla mappa non si risale a chi ha contribuito a un&apos;indagine né a quando: le persone fisiche non compaiono mai tra i punti geografici.</p>
         </div>
       </section>
 
       <section className="section">
         <div className="container">
-          <div className="section-head">
-            <div>
-              <h2>Come funziona la verifica</h2>
-              <p className="sub">Un modello pensato per ridurre le recensioni false, senza promettere l&apos;impossibile.</p>
-            </div>
-            <a className="btn btn-ghost btn-sm" href="#/come-funziona">Approfondisci</a>
-          </div>
-          <div className="steps">
-            <div className="step"><h3>Esperienza reale, due strade</h3><p>Per <b>immobili e zone</b> basta dichiarare la tua esperienza: nessun invito, il badge resta “dichiarata”. Per le <b>persone</b> serve l&apos;invito del soggetto o la verifica documentale: il badge “verificata” vale qualcosa proprio per questo.</p></div>
-            <div className="step"><h3>Contributo con incentivo</h3><p>Ogni indagine pubblicata attiva giorni di Membership Premium, che sbloccano i testi integrali; chi allega una foto sblocca anche le foto degli altri. Il premio è per il contributo, non per il voto.</p></div>
-            <div className="step"><h3>Community e moderazione</h3><p>Gli utenti Premium validano o disconfermano le indagini (pollice su/giù); segnalazioni e moderazione con decisioni motivate chiudono il cerchio: chi bara perde il vantaggio ottenuto.</p></div>
+          <div className="grid grid-2">
+            {topList("immobile", "Immobili più apprezzati", "Le tre schede migliori per media ponderata.")}
+            {topList("zona", "Zone più apprezzate", "Le valutazioni di chi ci vive o ci lavora.")}
           </div>
         </div>
       </section>
@@ -150,22 +152,22 @@ export function HomeView() {
           <div className="section-head">
             <div>
               <h2>Cosa puoi indagare</h2>
-              <p className="sub">Sette categorie, ciascuna con criteri di valutazione dedicati: domande diverse per soggetti diversi.</p>
+              <p className="sub">Sette categorie, criteri dedicati per ciascuna.</p>
             </div>
           </div>
           <div className="grid grid-4">
             {cats.map(c => (
               <a className="card card-click cat-card" href={`#/categoria/${c.id}`} key={c.id}>
                 <span className="cat-ico" style={{ background: c.hexColor, color: "#fff" }}>{iconSvg(c.icon, 22)}</span>
-                <h3>{c.name}</h3>
-                <p>{c.description}</p>
-                <span className="cat-count">{c.id === "zona" ? boot.zones.length + " zone" : ""} criteri dedicati: {c.criteria.length}</span>
+                <h3>{c.shortName}</h3>
+                <p>{CAT_TAG[c.id] || c.description}</p>
+                <span className="cat-count">{c.id === "zona" ? `${boot.zones.length} zone · ` : ""}{c.criteria.length} criteri</span>
               </a>
             ))}
             <a className="card card-click cat-card" href="#/proponi-soggetto" style={{ borderStyle: "dashed" }}>
               <span className="cat-ico" style={{ background: "var(--navy)", color: "#fff" }}>+</span>
               <h3>Proponi un soggetto</h3>
-              <p>Manca una scheda? Proponila: la revisione della moderazione protegge da schede arbitrarie.</p>
+              <p>Manca una scheda? Proponila tu.</p>
             </a>
           </div>
         </div>
@@ -173,9 +175,17 @@ export function HomeView() {
 
       <section className="section">
         <div className="container">
-          <div className="grid grid-2">
-            {topList("immobile", "Immobili più apprezzati", "Primi tre per media ponderata, con numero di indagini visibile.")}
-            {topList("zona", "Zone più apprezzate", "Le valutazioni aggregate di chi ci vive o ci lavora.")}
+          <div className="section-head">
+            <div>
+              <h2>Come funziona la verifica</h2>
+              <p className="sub">Tre battute; il resto sta nella pagina dedicata.</p>
+            </div>
+            <a className="btn btn-ghost btn-sm" href="#/come-funziona">Approfondisci</a>
+          </div>
+          <div className="steps">
+            <div className="step"><h3>Esperienza reale</h3><p>Immobili e zone: la dichiari tu. Persone: invito o documenti.</p></div>
+            <div className="step"><h3>Contributo premiato</h3><p>Ogni indagine pubblicata attiva +{boot.settings.premiumDaysPerReview} giorni Premium.</p></div>
+            <div className="step"><h3>Community e moderazione</h3><p>Voti, segnalazioni e decisioni tracciate, con appello.</p></div>
           </div>
         </div>
       </section>
@@ -186,19 +196,21 @@ export function HomeView() {
         <div className="container">
           <div className="grid grid-2">
             <div>
-              <h2>Imparzialità per costruzione</h2>
-              <p>Le classifiche seguono una media ponderata che richiede un minimo di indagini prima di considerare solida una media: una valutazione isolata, anche massima, non determina il primo posto.</p>
-              <p>La pubblicità, quando attiva, è chiaramente separata e non influenza punteggi, medie né ordine dei risultati. Ogni decisione di moderazione è tracciata in un registro riservato, con possibilità di appello.</p>
-              <p className="mb0">Consulta <a href="#/come-funziona">come funziona</a> e le <a href="#/regole-recensioni">regole delle recensioni</a>.</p>
+              <h2>Perché fidarsi</h2>
+              <div className="trust-row">
+                <div className="trust-item"><span className="pill pill-gray">Medie ponderate</span><p>Con poche recensioni una media pesa poco: niente primi posti facili.</p></div>
+                <div className="trust-item"><span className="pill pill-gray">Pubblicità separata</span><p>Non tocca punteggi, medie né ordine dei risultati.</p></div>
+                <div className="trust-item"><span className="pill pill-gray">Moderazione tracciata</span><p>Decisioni motivate, registro riservato, appello possibile.</p></div>
+              </div>
             </div>
             <div>
               <div className="card">
                 <h3 className="mt0">Hai vissuto un&apos;esperienza con la casa?</h3>
-                <p className="small">Per immobili e zone l&apos;indagine parte <b>subito, senza invito</b>: basta trovare la scheda o aggiungere l&apos;indirizzo. Ogni indagine pubblicata attiva {boot.settings.premiumDaysPerReview} giorni di Premium.</p>
+                <p className="small">Basta l&apos;indirizzo: la scheda nasce con la tua indagine e il Premium si attiva alla pubblicazione.</p>
                 <a className="btn btn-primary" href="#/recensione">Scrivi la tua indagine</a>{" "}
-                <a className="btn btn-ghost" href="#/come-funziona">Prima voglio capire</a>
+                <a className="btn btn-ghost" href="#/come-funziona">Come funziona</a>
                 <hr />
-                <p className="small muted mb0">Cerchi invece cosa dicono di un quartiere? Vai alla <a href="#/mappa">mappa delle reputazioni</a>. Finora {fmtInt(boot.stats.reviews)} indagini su {fmtInt(boot.stats.entities)} schede.</p>
+                <p className="small muted mb0">Finora {fmtInt(boot.stats.reviews)} indagini su {fmtInt(boot.stats.entities)} schede.</p>
               </div>
             </div>
           </div>

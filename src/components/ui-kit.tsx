@@ -147,9 +147,9 @@ export function MethodNoteBox() {
   const min = boot?.settings.minReviews ?? 3;
   return (
     <div className="method-box">
-      <h3>Come ordiniamo gli elenchi e le classifiche</h3>
+      <h3>Come ordiniamo gli elenchi</h3>
       <p className="mb0">
-        Le classifiche usano una <strong>media ponderata</strong>: al punteggio medio viene applicato un peso verso la media della categoria finché una scheda non raggiunge almeno <strong>{min} indagini</strong>. Così una singola indagine massima non basta a conquistare il primo posto, e le schede con pochi dati vengono segnalate come non sufficienti. <a href="#/come-funziona">Dettagli e formula</a>.
+        <strong>Media ponderata</strong>: servono almeno <strong>{min} indagini</strong> perché una media pesi davvero. <a href="#/come-funziona">Dettagli</a>.
       </p>
     </div>
   );
@@ -179,7 +179,7 @@ export function Modal({ label, children, large, onClose }: { label: string; chil
     const node = ref.current;
     const focusables = () =>
       Array.from(node?.querySelectorAll<HTMLElement>("a, button, input, select, textarea, [tabindex]:not([tabindex='-1'])") || [])
-        .filter(el => !el.disabled && el.offsetParent !== null);
+        .filter(el => !(el as HTMLInputElement).disabled && el.offsetParent !== null);
     focusables()[0]?.focus();
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") { onClose(); return; }

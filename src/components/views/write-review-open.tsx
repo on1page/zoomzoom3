@@ -1,34 +1,27 @@
 "use client";
-// ZoomZoom — contributo aperto, flusso semplificato a 4 passi (v3):
-//   1 Soggetto   — cosa vuoi recensire (immobile · zona · altro soggetto)
-//   2 Luogo      — UN solo campo di ricerca (o il GPS): prima le schede già
-//                  su ZoomZoom, poi i luoghi della cartografia nazionale
-//   3 Scheda     — riepilogo a badge: si corregge solo quello che manca
-//   4 Recensione — un modulo unico con validazione in tempo reale
-// I dati si compilano UNA volta: il luogo trovato in (2) alimenta la scheda
-// di (3). INDIRIZZO STRUTTURATO: via + civico + interno/scala — in una via
-// ci sono più edifici e in un civico più unità (condomini) — con dedup per
-// via+civico+interno nella stessa città, proposta di riuso entro 50 m e
-// riepilogo delle schede dello stesso civico prima di crearne una nuova.
-// Regole invariate (il server resta l'autorità): una recensione per scheda
-// per utente — con offerta di rettifica —, testo >= 100 caratteri, almeno un
-// aspetto positivo, max 3 foto, prezzo facoltativo, honeypot, budget
-// giornaliero, Premium per contributo pubblicato.
-// Badge-first: etichette brevi, i dettagli vivono nei tooltip (title).
-import { Fragment, useCallback, useEffect, useState } from "react";
-import { useApp } from "@/lib/client/store";
-import { api, fmt1 } from "@/lib/client/api";
-import { navigate } from "@/lib/client/router";
+// ZoomZoom — recensione in 4 passi (v4, grafica dai file di riferimento):
+//   1 Dove        — un solo campo: indirizzo o scheda, poi il rapporto
+//                  con il luogo. Niente schermata «cosa vuoi recensire»:
+//                  lo decide la ricerca.
+//   2 Esperienza  — voto 1–5 e al massimo 3 motivi (tap, zero testi).
+//   3 Racconta    — due righe guidate dai motivi scelti, più il lato che
+//                  funziona (lo chiede il server: almeno un pro).
+//   4 Quasi fatto — riepilogo, extra facoltativi in carta (amministratore
+//                  del condominio, zona) e pubblicazione.
+// Il server resta l'autorità: una recensione per scheda per utente (offerta
+// di rettifica), testo >= 100 caratteri, almeno un aspetto positivo,
+// honeypot, budget giornaliero, Premium per ogni contributo pubblicato.
+// Le persone fisiche restano dietro invito/verifica documentale.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useApp, type CategoryInfo } from "@/lib/client/store";
+import { api } from "@/lib/client/api";
 import { normUnit, dispAddress } from "@/lib/address-norm";
 import { Alert, ChipCat, Stars } from "../ui-kit";
 import { CheckSvg, iconSvg } from "../icons";
-import { ReviewFields, type ReviewFormCore } from "../review-fields";
 import { PhotoInput } from "../photo-input";
-import { LocationPicker, type LatLng } from "../location-picker";
-import { PlaceSearch } from "../place-search";
-import { AddressSearch } from "../address-search";
 
-type Target = "immobile" | "zona" | "altro";
+/* ---------- tipi ---------- */
+
 type SelEntity = { id: string; name: string; categoryId: string };
 
 type SearchRow = {
@@ -42,60 +35,114 @@ type GeoRow = {
   road?: string | null; houseNumber?: string | null;
 };
 
-// località scelta (qualsiasi comune, paese o frazione d'Italia)
-type ZonePick = {
-  name: string; province: string | null; region: string | null;
-  lat: number; lng: number; localId?: string;
-};
+type ZonePick = { name: string; province: string | null; region: string | null; lat: number; lng: number; localId?: string };
 
 type PubZone = { id: string; name: string; lat: number; lng: number; entityId: string | null };
 
-// dati del luogo che fluiscono dal passo 2 al passo 3 (e alla creazione).
-// Indirizzo strutturato: via (address) + civico + interno/scala, perché in
-// una via ci sono più edifici e in uno stesso civico più unità abitative
-// (condomini): la discriminante della scheda è via + civico + interno.
-type Draft = { zone: ZonePick | null; address: string; civico: string; unit: string; geo: LatLng | null };
+// indirizzo scelto dalla mappa: la scheda nasce alla «Continua» del passo 1
+type Draft = { zone: ZonePick | null; address: string; civico: string; unit: string; geo: { lat: number; lng: number } | null };
 
 type NearbyRow = { id: string; name: string; address: string | null; zoneId: string | null; distM: number };
-
-// scheda già esistente allo stesso indirizzo (via + civico), con il suo
-// interno: è il "condominio" che si vede prima di creare una scheda nuova
 type BuildingRow = { id: string; name: string; address: string; unit: string | null; unitNorm: string };
 
-type FormState = ReviewFormCore & { honesty: boolean; hp: string; kind: string; showIdentity: boolean };
+// cosa è già noto della scheda scelta (conteggio indagini, amministratore
+// collegato, nome della zona): alimenta il box grigio e le carte del passo 4
+type PickMeta = { n: number; adminName: string | null; zoneId: string | null };
 
-const SUBJECT_CATS = ["proprietario", "affittuario", "amministratore", "agenzia", "ditta", "consulente"];
+/* ---------- i «motivi»: tap al posto dei testi (max 3) ---------- */
 
-const countLines = (s: string) =>
-  s.split("\n").map(x => x.replace(/^[-•*]\s*/, "").trim()).filter(Boolean).length;
+type MotiviSet = { bad: string[]; good: string[] };
+const GENERICI: MotiviSet = {
+  bad: ["Professionalità", "Costi", "Tempi", "Comunicazione", "Assistenza"],
+  good: ["Professionalità", "Costi onesti", "Tempi rapidi", "Comunicazione", "Assistenza"],
+};
+const MOTIVI: Record<string, MotiviSet> = {
+  immobile: {
+    bad: ["Rumore", "Manutenzione", "Costi condominiali", "Vicini", "Umidità o muffa", "Riscaldamento", "Parti comuni"],
+    good: ["Posizione", "Spazi e luce", "Silenzio", "Impianti efficienti", "Vicini rispettosi", "Rapporto qualità-prezzo"],
+  },
+  zona: {
+    bad: ["Servizi", "Trasporti", "Sicurezza", "Verde e aria", "Costi della vita", "Rumore"],
+    good: ["Servizi vicini", "Trasporti efficienti", "Sicurezza", "Verde e aria", "Costi onesti"],
+  },
+  agenzia: {
+    bad: ["Trasparenza dei costi", "Gestione della pratica", "Informazioni imprecise", "Tempi", "Assistenza dopo il servizio"],
+    good: ["Professionalità", "Trasparenza", "Tempi rapidi", "Supporto", "Informazioni oneste"],
+  },
+  amministratore: {
+    bad: ["Conti poco chiari", "Comunicazione", "Parti comuni", "Assemblee", "Interventi lenti", "Compenso"],
+    good: ["Conti chiari", "Comunicazione", "Parti comuni curate", "Interventi rapidi", "Compenso onesto"],
+  },
+  ditta: {
+    bad: ["Qualità del lavoro", "Tempi", "Preventivo non rispettato", "Professionalità", "Assistenza post-intervento"],
+    good: ["Qualità del lavoro", "Tempi rispettati", "Preventivo chiaro", "Professionalità", "Assistenza"],
+  },
+};
+
+const linee = (arr: string[]) => arr.join("\n");
+const half = (v: number) => Math.round(v * 2) / 2;
+
+/* ---------- struttura del wizard ---------- */
 
 export function WriteReviewOpenView({ presetEntityId }: { presetEntityId?: string }) {
   const { boot, user, toast, refreshBoot } = useApp();
-  const [step, setStep] = useState<"target" | "place" | "confirm" | "form">("target");
-  const [target, setTarget] = useState<Target | null>(null);
-  const [draft, setDraft] = useState<Draft>({ zone: null, address: "", civico: "", unit: "", geo: null });
-  const [sel, setSel] = useState<SelEntity | null>(null);
-  // com'è nata la scheda del passo 4: badge "Nuova scheda" o "Scheda esistente"
-  const [schedaNote, setSchedaNote] = useState<{ created: boolean; reused: boolean } | null>(null);
-  const [presetError, setPresetError] = useState<string | null>(null);
-  // indagine appena pubblicata su un immobile: il percorso resta aperto con
-  // l'offerta «due righe sull'amministratore di condominio» (raggruppare
-  // schede e chiudere i percorsi)
-  const [offer, setOffer] = useState<{ entityId: string; reviewId: string; name: string } | null>(null);
 
-  // preselezione dalla scheda (#/recensione?entity=…): si accettano solo
-  // immobili e zone; le persone restano sulla via invito/verifica
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  // soggetto dell'indagine: scheda esistente…
+  const [pick, setPick] = useState<SelEntity | null>(null);
+  const [meta, setMeta] = useState<PickMeta | null>(null);
+  // …oppure indirizzo/località dalla mappa (la scheda nasce dopo)
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftZone, setDraftZone] = useState<ZonePick | null>(null);
+  const [schedaNote, setSchedaNote] = useState<{ created: boolean; reused: boolean } | null>(null);
+  const [rapport, setRapport] = useState("");
+  // dedup al volo nel passo 1
+  const [nearbyRows, setNearbyRows] = useState<NearbyRow[] | null>(null);
+  const [buildingRows, setBuildingRows] = useState<BuildingRow[] | null>(null);
+  const [busyScheda, setBusyScheda] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // passo 2–4
+  const [rating, setRating] = useState(0);
+  const [motivi, setMotivi] = useState<string[]>([]);
+  const [altro, setAltro] = useState<string[]>([]);
+  const [text, setText] = useState("");
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [honesty, setHonesty] = useState(false);
+  const [showIdentity, setShowIdentity] = useState(false);
+  const [hp, setHp] = useState("");
+  const [busy, setBusy] = useState(false);
+  // extra facoltativi del passo 4
+  const [pubZones, setPubZones] = useState<PubZone[] | null>(null);
+  const [adminMini, setAdminMini] = useState<{ open: boolean; name: string; score: number; pros: string[]; text: string }>({ open: false, name: "", score: 0, pros: [], text: "" });
+  const [zonaMini, setZonaMini] = useState<{ open: boolean; servizi: number; trasporti: number; verde: number; pros: string[]; text: string }>({ open: false, servizi: 0, trasporti: 0, verde: 0, pros: [], text: "" });
+  // esiti
+  const [dupMine, setDupMine] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ entityId: string; premiumDays: number; extras: string[] } | null>(null);
+
+  // zone con scheda attiva: servono alla ricerca del passo 1 e alla carta
+  // «Com'è la zona?» del passo 4 (una chiamata sola per tutto il flusso)
+  useEffect(() => {
+    if (!boot) return;
+    void (async () => {
+      const res = await api<{ zones: PubZone[] }>("/api/public/map");
+      setPubZones(res.ok ? res.zones : []);
+    })();
+  }, [boot]);
+
+  // preselezione dalla scheda (#/recensione?entity=…): si parte dal passo 1
+  // con la scheda già nel box grigio, pronta per il rapporto
   useEffect(() => {
     if (!presetEntityId || !boot) return;
     void (async () => {
-      const res = await api<{ entity: { id: string; name: string; categoryId: string } }>(`/api/public/entity/${presetEntityId}`);
+      const res = await api<{ entity: { id: string; name: string; categoryId: string }; myReviewCount?: number; links?: { administrator: { name: string } | null } }>(`/api/public/entity/${presetEntityId}`);
       if (!res.ok || !res.entity) { setPresetError("La scheda indicata non è raggiungibile."); return; }
       const cat = boot.categories.find(c => c.id === res.entity.categoryId);
       if (!cat) { setPresetError("Categoria non disponibile."); return; }
       if (cat.isPerson) { setPresetError("Per recensire una persona serve l'invito del soggetto o la verifica documentale dell'esperienza."); return; }
-      setSel({ id: res.entity.id, name: res.entity.name, categoryId: res.entity.categoryId });
-      setTarget(res.entity.categoryId === "zona" ? "zona" : res.entity.categoryId === "immobile" ? "immobile" : "altro");
-      setStep("form");
+      setPick({ id: res.entity.id, name: res.entity.name, categoryId: res.entity.categoryId });
+      setMeta({ n: 0, adminName: res.links?.administrator?.name || null, zoneId: null });
+      if ((res.myReviewCount ?? 0) > 0) setDupMine(true);
     })();
   }, [presetEntityId, boot]);
 
@@ -103,16 +150,17 @@ export function WriteReviewOpenView({ presetEntityId }: { presetEntityId?: strin
 
   if (!user) {
     return (
-      <div className="container section" style={{ maxWidth: 640 }}>
-        <h1>Scrivi la tua indagine</h1>
-        <Alert kind="info">Serve <a href="#/accedi">accedere</a> o <a href="#/registrati">creare un account</a> (email verificata e pseudonimo). Ogni indagine pubblicata attiva la <b>Membership Premium</b> ({boot.settings.premiumDaysPerReview} giorni).</Alert>
+      <div className="container rw" style={{ maxWidth: 560 }}>
+        <div className="rw-top"><div className="rw-bar"><span style={{ width: "0%" }} /></div></div>
+        <h1 className="rw-title">Scrivi la tua recensione</h1>
+        <p className="rw-sub">Serve <a href="#/accedi">accedere</a> o <a href="#/registrati">creare un account</a>: due minuti, e ogni recensione pubblicata attiva <b>+{boot.settings.premiumDaysPerReview} giorni Premium</b>.</p>
       </div>
     );
   }
 
   if (presetError) {
     return (
-      <div className="container section" style={{ maxWidth: 640 }}>
+      <div className="container rw" style={{ maxWidth: 560 }}>
         <Alert kind="danger">
           <h1 style={{ margin: "0 0 8px", fontSize: "1.3rem" }}>Non si può procedere</h1>
           {presetError}{" "}
@@ -124,1201 +172,964 @@ export function WriteReviewOpenView({ presetEntityId }: { presetEntityId?: strin
 
   if (!boot.site.openReviewsEnabled) {
     return (
-      <div className="container section" style={{ maxWidth: 640 }}>
+      <div className="container rw" style={{ maxWidth: 560 }}>
         <Alert kind="warn">
-          <h1 style={{ margin: "0 0 8px", fontSize: "1.3rem" }}>Contributo aperto sospeso</h1>
-          Le indagini aperte sono temporaneamente disattivate: usa l&apos;invito ricevuto per email oppure la <a href="#/verifica-esperienza">verifica documentale</a>.
+          <h1 style={{ margin: "0 0 8px", fontSize: "1.3rem" }}>Contributo sospeso</h1>
+          Le recensioni aperte sono temporaneamente disattivate: usa l&apos;invito ricevuto via email oppure la <a href="#/verifica-esperienza">verifica documentale</a>.
         </Alert>
       </div>
     );
   }
 
-  // stepper: etichette e posizione corrente in base al percorso scelto
-  const labels = target === "altro" ? ["Soggetto", "Ricerca", "Indagine"] : ["Soggetto", "Luogo", "Scheda", "Indagine"];
-  const curIdx = step === "target" ? 0 : step === "place" ? 1 : step === "confirm" ? 2 : target === "altro" ? 2 : 3;
-  const jump = (i: number) => {
-    if (i >= curIdx) return;
-    if (i === 0) setStep("target");
-    else if (i === 1) setStep("place");
-    else if (i === 2 && target !== "altro") setStep("confirm");
+  const cats = boot.categories;
+  const catOf = (id: string | null | undefined) => cats.find(c => c.id === id) || null;
+  const activeCat = catOf(pick?.categoryId) || (draft ? catOf("immobile") : draftZone ? catOf("zona") : null);
+  const gated = !user.emailVerified;
+
+  // zone name per la carta «Com'è la zona?»
+  const zoneNameOf = (): string => {
+    if (draftZone) return draftZone.name;
+    if (draft?.zone) return draft.zone.name;
+    if (meta?.zoneId) return boot.zones.find(z => z.id === meta.zoneId)?.name || pubZones?.find(z => z.id === meta.zoneId)?.name || "";
+    return "";
+  };
+  const zoneEntityResolvable = !!zoneNameOf() && !!(draft?.zone || draftZone || pubZones?.find(z => z.id === meta?.zoneId));
+
+  /* ---------- pubblica: indagine + extra facoltativi, in sequenza ---------- */
+  const pubblica = async () => {
+    if (!pick || busy) return;
+    setBusy(true); setErr(null);
+    const badRating = rating <= 3;
+    const extras: string[] = [];
+    let premiumDays = 0;
+
+    // 1) l'indagine principale
+    const res = await api<{ reviewId: string; entityId: string; premium: { grantedDays: number } | null }>("/api/reviews", {
+      body: {
+        entityId: pick.id, experienceKind: rapport,
+        score: (rating - 1) * 2.5,
+        pros: linee(badRating ? altro : motivi),
+        cons: linee(badRating ? motivi : altro),
+        text, honesty, hp, photos, showIdentity,
+      },
+    });
+    if (!res.ok) {
+      setBusy(false);
+      if (/già scritto|già scritta/.test(res.error || "")) setDupMine(true);
+      else setErr(res.error);
+      return;
+    }
+    premiumDays += res.premium?.grantedDays || 0;
+
+    // 2) extra: l'amministratore del condominio (nasce verificata, collegata)
+    const adminCat = catOf("amministratore");
+    const am = adminMini;
+    const adminOk = am.open && am.score > 0 && am.pros.length > 0 && am.text.trim().length >= 100
+      && (meta?.adminName || am.name.trim().length >= 3);
+    if (pick.categoryId === "immobile" && adminOk && adminCat) {
+      const r2 = await api<{ alreadyReviewed?: boolean; premium: { grantedDays: number } | null }>("/api/reviews/linked", {
+        body: {
+          parentReviewId: res.reviewId, adminName: meta?.adminName || am.name.trim(),
+          experienceKind: adminCat.experienceKinds[0],
+          score: am.score * 2, pros: linee(am.pros), cons: "", text: am.text, honesty: true, hp: "",
+        },
+      });
+      if (r2.ok) {
+        premiumDays += r2.premium?.grantedDays || 0;
+        extras.push("amministratore");
+      } else toast(r2.error, "err");
+    }
+
+    // 3) extra: la zona (3 tap: servizi, trasporti, verde)
+    const zonaCat = catOf("zona");
+    const zm = zonaMini;
+    const zonaOk = zm.open && zm.servizi > 0 && zm.trasporti > 0 && zm.verde > 0 && zm.pros.length > 0 && zm.text.trim().length >= 100;
+    if (pick.categoryId === "immobile" && zonaOk && zonaCat && zoneEntityResolvable) {
+      // contesto zona: dalla mappa (draft) o dal catalogo (zoneId della
+      // scheda scelta) — serve nome + coordinate per attivare la scheda zona
+      const byId = pubZones?.find(pz => pz.id === meta?.zoneId) || null;
+      const z = draftZone || draft?.zone || (byId ? { name: byId.name, province: null as string | null, region: null as string | null, lat: byId.lat, lng: byId.lng, localId: byId.id } : null);
+      let zoneEntityId = byId?.entityId
+        || (z ? pubZones?.find(pz => pz.name.toLowerCase() === z.name.toLowerCase() && pz.entityId)?.entityId || "" : "");
+      if (!zoneEntityId && z) {
+        const rz = await api<{ entityId: string }>("/api/zones", {
+          body: { name: z.name, province: z.province, region: z.region, lat: z.lat, lng: z.lng },
+        });
+        if (rz.ok && (rz as { entityId?: string }).entityId) zoneEntityId = (rz as { entityId: string }).entityId;
+      }
+      if (zoneEntityId) {
+        const crit = { servizi: zm.servizi * 2, trasporti: zm.trasporti * 2, verde: zm.verde * 2 };
+        const r3 = await api<{ premium: { grantedDays: number } | null }>("/api/reviews", {
+          body: {
+            entityId: zoneEntityId, experienceKind: zonaCat.experienceKinds[0],
+            score: half((crit.servizi + crit.trasporti + crit.verde) / 3),
+            crit, pros: linee(zm.pros), cons: "", text: zm.text, honesty: true, hp: "",
+          },
+        });
+        if (r3.ok) {
+          premiumDays += r3.premium?.grantedDays || 0;
+          extras.push("zona");
+        } else if (!/già scritto|già scritta/.test(r3.error || "")) toast(r3.error, "err");
+      }
+    }
+
+    await refreshBoot();
+    setBusy(false);
+    if (premiumDays > 0) toast(`Pubblicata: Premium attivo per ${premiumDays} giorni.`);
+    else toast("Recensione pubblicata: grazie.");
+    setDone({ entityId: pick.id, premiumDays, extras });
+  };
+
+  /* ---------- schermate di esito ---------- */
+
+  if (dupMine && pick) {
+    return (
+      <div className="container rw" style={{ maxWidth: 560 }}>
+        <Alert kind="info">
+          <h1 style={{ margin: "0 0 8px", fontSize: "1.3rem" }}>Hai già scritto qui</h1>
+          Su <b>{pick.name}</b> c&apos;è già la tua recensione: una per scheda. Puoi aggiornarla con una <b>rettifica motivata</b> (entro {boot.settings.rettificaDays} giorni).
+        </Alert>
+        <div className="row mt2">
+          <a className="btn btn-primary" href={`#/scheda/${pick.id}`}>Vai alla scheda e rettifica</a>
+          <a className="btn btn-ghost" href="#/cerca">Cerca un&apos;altra scheda</a>
+        </div>
+      </div>
+    );
+  }
+
+  if (done) {
+    return (
+      <div className="container rw" style={{ maxWidth: 560 }}>
+        <div className="card" style={{ textAlign: "center", padding: "34px 24px" }}>
+          <div style={{ width: 54, height: 54, borderRadius: "50%", background: "var(--ok-pale)", color: "var(--ok)", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+            <CheckSvg size={26} />
+          </div>
+          <h1 style={{ margin: "14px 0 6px" }}>Recensione pubblicata</h1>
+          <p className="muted" style={{ margin: 0 }}>
+            {done.extras.length
+              ? <>Grazie! Hai pubblicato anche {done.extras.length === 1 ? (done.extras[0] === "zona" ? "la valutazione della zona" : "la valutazione dell'amministratore") : "le valutazioni extra"}. </>
+              : <>Grazie! </>}
+            {done.premiumDays > 0 ? <>Premium attivo per <b>{done.premiumDays} giorni</b>.</> : null}
+          </p>
+          <div className="row mt2" style={{ justifyContent: "center" }}>
+            <a className="btn btn-primary" href={`#/scheda/${done.entityId}`}>Vai alla scheda</a>
+            <a className="btn btn-ghost" href="#/">Torna alla home</a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------- i quattro passi ---------- */
+
+  const back = () => {
+    setErr(null);
+    if (step === 2) { setStep(1); return; }
+    if (step === 3) { setStep(2); return; }
+    if (step === 4) { setStep(3); return; }
   };
 
   return (
-    <>
-      {target && step !== "target" ? (
-        <div className="container" style={{ maxWidth: 860, paddingTop: 22 }}>
-          <Stepper labels={labels} current={curIdx} onJump={jump} />
-        </div>
-      ) : null}
-      {step === "target" ? (
-        <TargetStep onPick={t => { setTarget(t); setStep("place"); }} />
-      ) : step === "place" ? (
-        <PlaceStep
-          target={target!}
-          onBack={() => { setTarget(null); setStep("target"); }}
-          onInternal={(ent, note) => { setSel(ent); setSchedaNote(note); setStep("form"); }}
-          onDraft={(d) => { setDraft(d); setStep("confirm"); }}
-        />
-      ) : step === "confirm" ? (
-        <ConfirmStep
-          target={target!}
-          draft={draft}
-          setDraft={setDraft}
-          onBack={() => setStep("place")}
-          onReady={(ent, note) => { setSel(ent); setSchedaNote(note); setStep("form"); }}
-        />
-      ) : offer ? (
-        <LinkedAdminOffer
-          condominio={offer}
-          onSkip={() => navigate(`#/scheda/${offer.entityId}`)}
-        />
-      ) : sel ? (
-        <ReviewStep
-          key={sel.id}
-          sel={sel}
-          schedaNote={schedaNote}
-          onBack={() => { setSel(null); setStep("place"); }}
-          onDone={async (entityId, reviewId, premiumDays) => {
-            if (premiumDays > 0) toast(`Indagine pubblicata: Premium attivo per ${premiumDays} giorni.`);
-            else toast("Indagine pubblicata: grazie.");
-            await refreshBoot();
-            // percorso chiuso: chi ha appena pubblicato l'indagine sul suo
-            // immobile può spendere due righe sull'amministratore — la sua
-            // scheda nasce (o si riusa) e il condominio viene collegato
-            if (sel.categoryId === "immobile") setOffer({ entityId, reviewId, name: sel.name });
-            else navigate(`#/scheda/${entityId}`);
+    <div className="container rw">
+      <RwHeader step={step} onBack={step > 1 ? back : undefined} />
+
+      {step === 1 ? (
+        <StepDove
+          boot={boot} pubZones={pubZones} pick={pick} meta={meta} draft={draft} draftZone={draftZone}
+          rapport={rapport} gated={gated} nearbyRows={nearbyRows} buildingRows={buildingRows}
+          busyScheda={busyScheda} err={err}
+          onDup={() => setDupMine(true)}
+          setPick={(p, m) => { setPick(p); setMeta(m); setDraft(null); setDraftZone(null); setNearbyRows(null); setBuildingRows(null); setErr(null); }}
+          clearPick={() => { setPick(null); setMeta(null); setDraft(null); setDraftZone(null); setNearbyRows(null); setBuildingRows(null); setErr(null); }}
+          setDraft={(d) => { setDraft(d); setDraftZone(null); setPick(null); setMeta(null); setNearbyRows(null); setBuildingRows(null); setErr(null); setRapport(""); }}
+          setDraftZone={(z) => { setDraftZone(z); setDraft(null); setPick(null); setMeta(null); setNearbyRows(null); setBuildingRows(null); setErr(null); setRapport(""); }}
+          onRapport={setRapport}
+          onNearby={setNearbyRows} onBuilding={setBuildingRows}
+          onUseScheda={(ent, note) => { setPick(ent); setSchedaNote(note); setNearbyRows(null); setBuildingRows(null); setStep(2); }}
+          onForward={async () => {
+            // valida e prepara la scheda, poi passo 2
+            if (gated) return;
+            if (pick) { setSchedaNote(n => n || { created: false, reused: true }); setStep(2); return; }
+            setErr(null); setBusyScheda(true);
+            if (draftZone) {
+              const res = await api<{ entityId: string; created: boolean }>("/api/zones", {
+                body: { name: draftZone.name, province: draftZone.province, region: draftZone.region, lat: draftZone.lat, lng: draftZone.lng },
+              });
+              setBusyScheda(false);
+              const zres = res as { entityId?: string; error?: string };
+              if (res.ok && zres.entityId) {
+                setSchedaNote({ created: res.created, reused: !res.created });
+                setPick({ id: zres.entityId, name: draftZone.name, categoryId: "zona" });
+                setMeta({ n: 0, adminName: null, zoneId: null });
+                setStep(2);
+              } else setErr(zres.error || "Non riesco ad attivare la scheda della zona: riprova tra poco.");
+              return;
+            }
+            if (draft) {
+              const via = draft.address.trim(), civico = draft.civico.trim();
+              if (via.length < 3 || !civico || (!draft.zone && !draft.geo)) { setBusyScheda(false); return; }
+              // dedup 1: pin vicino (la zona filter è facoltativa: il pin basta)
+              if (draft.geo && !nearbyRows) {
+                const nr = await api<{ rows: NearbyRow[] }>(`/api/public/nearby?lat=${draft.geo.lat}&lng=${draft.geo.lng}${draft.zone?.localId ? `&zona=${draft.zone.localId}` : ""}`);
+                if (nr.ok && nr.rows?.length) { setNearbyRows(nr.rows); setBusyScheda(false); return; }
+              }
+              // dedup 2: stesso via+civico (condominio)
+              if (draft.zone?.localId && !buildingRows) {
+                const br = await api<{ rows: BuildingRow[] }>(`/api/public/building?zona=${encodeURIComponent(draft.zone.localId)}&via=${encodeURIComponent(via)}&civico=${encodeURIComponent(civico)}`);
+                if (br.ok && br.rows?.length) { setBuildingRows(br.rows); setBusyScheda(false); return; }
+              }
+              // «[]» = dedup già visto, non riscattare al riprova
+              setNearbyRows([]); setBuildingRows([]);
+              const res = await api<{ entity: { id: string; name: string }; existingId?: string }>("/api/entities", {
+                body: {
+                  address: via, streetNumber: civico, unit: draft.unit.trim() || undefined,
+                  zoneId: draft.zone?.localId,
+                  zone: draft.zone && !draft.zone.localId
+                    ? { name: draft.zone.name, province: draft.zone.province, region: draft.zone.region, lat: draft.zone.lat, lng: draft.zone.lng }
+                    : undefined,
+                  geo: draft.geo ?? undefined,
+                },
+              });
+              setBusyScheda(false);
+              if (res.ok && res.entity) {
+                setSchedaNote({ created: true, reused: false });
+                setPick({ id: res.entity.id, name: res.entity.name, categoryId: "immobile" });
+                setMeta({ n: 0, adminName: null, zoneId: null });
+                setStep(2);
+              } else if (res.existingId) {
+                const disp = dispAddress(via, civico) + (draft.unit.trim() ? `, ${draft.unit.trim()}` : "");
+                setSchedaNote({ created: false, reused: true });
+                setPick({ id: String(res.existingId), name: disp, categoryId: "immobile" });
+                setMeta({ n: 0, adminName: null, zoneId: null });
+                setStep(2);
+              } else setErr((res as { error?: string }).error || "Non riesco a preparare la scheda: riprova tra poco.");
+            }
           }}
         />
+      ) : step === 2 ? (
+        <StepEsperienza
+          pick={pick} activeCat={activeCat} rating={rating} motivi={motivi}
+          onRating={r => { setRating(r); setMotivi([]); }}
+          onMotivi={m => setMotivi(m)}
+          onForward={() => setStep(3)}
+        />
+      ) : step === 3 ? (
+        <StepRacconta
+          rating={rating} motivi={motivi} altro={altro} text={text}
+          activeCat={activeCat}
+          onAltro={setAltro} onText={setText}
+          onForward={() => setStep(4)}
+        />
+      ) : (
+        <StepFine
+          boot={boot} pick={pick!} schedaNote={schedaNote} rating={rating} motivi={motivi}
+          photos={photos} setPhotos={setPhotos} honesty={honesty} setHonesty={setHonesty}
+          showIdentity={showIdentity} setShowIdentity={setShowIdentity}
+          adminMini={adminMini} setAdminMini={setAdminMini} adminName={meta?.adminName || null}
+          zonaMini={zonaMini} setZonaMini={setZonaMini} zoneName={zoneNameOf()} zonaOk={zoneEntityResolvable}
+          busy={busy} err={err} gated={gated}
+          onPublish={() => void pubblica()}
+        />
+      )}
+
+      <div className="hp-field"><label htmlFor="rw-hp">Non compilare</label><input id="rw-hp" tabIndex={-1} autoComplete="off" value={hp} onChange={e => setHp(e.target.value)} /></div>
+    </div>
+  );
+}
+
+/* ---------- intestazione: freccia, «Passo X di 4», barra ---------- */
+function RwHeader({ step, onBack }: { step: number; onBack?: () => void }) {
+  return (
+    <div className="rw-top">
+      <div className="rw-top-row">
+        {onBack ? (
+          <button type="button" className="rw-back" aria-label="Torna al passo precedente" onClick={onBack}>←</button>
+        ) : <span className="rw-back" aria-hidden="true" style={{ visibility: "hidden" }}>←</span>}
+        <span className="rw-step-label">Passo {step} di 4</span>
+      </div>
+      <div className="rw-bar" role="progressbar" aria-valuenow={step} aria-valuemin={1} aria-valuemax={4}>
+        <span style={{ width: `${(step / 4) * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Passo 1: Dove hai abitato? ---------- */
+function StepDove({
+  boot, pubZones, pick, meta, draft, draftZone, rapport, gated,
+  nearbyRows, buildingRows, busyScheda, err,
+  setPick, clearPick, setDraft, setDraftZone, onRapport, onNearby, onBuilding, onUseScheda, onForward, onDup,
+}: {
+  boot: ReturnType<typeof useApp>["boot"];
+  pubZones: PubZone[] | null;
+  pick: SelEntity | null; meta: PickMeta | null; draft: Draft | null; draftZone: ZonePick | null;
+  rapport: string; gated: boolean;
+  nearbyRows: NearbyRow[] | null; buildingRows: BuildingRow[] | null; busyScheda: boolean; err: string | null;
+  setPick: (p: SelEntity, m: PickMeta) => void;
+  clearPick: () => void;
+  setDraft: (d: Draft) => void;
+  setDraftZone: (z: ZonePick) => void;
+  onRapport: (k: string) => void;
+  onNearby: (r: NearbyRow[] | null) => void;
+  onBuilding: (r: BuildingRow[] | null) => void;
+  onUseScheda: (ent: SelEntity, note: { created: boolean; reused: boolean }) => void;
+  onForward: () => Promise<void>;
+  onDup: () => void;
+}) {
+  const { toast } = useApp();
+  const [q, setQ] = useState("");
+  const [internal, setInternal] = useState<SearchRow[] | null>(null);
+  const [geo, setGeo] = useState<GeoRow[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [throttled, setThrottled] = useState(false);
+  const [showProposal, setShowProposal] = useState(false);
+  const seq = useRef(0);
+
+  const isPlace = !pick || pick.categoryId === "immobile" || pick.categoryId === "zona" || draft || draftZone;
+  const activeCat = boot!.categories.find(c => c.id === (pick?.categoryId || (draft ? "immobile" : draftZone ? "zona" : "")));
+  const kinds = activeCat?.experienceKinds || [];
+  const via = draft?.address.trim() || "";
+  const civicoOk = !!draft?.civico.trim();
+
+  // ricerca unica: schede interne + città già sul catalogo + cartografia
+  const runSearch = useCallback(async (query: string) => {
+    const my = ++seq.current;
+    setBusy(true);
+    const [rInt, rGeo] = await Promise.all([
+      api<{ rows: SearchRow[] }>(`/api/public/search?q=${encodeURIComponent(query)}`),
+      query.length >= 3
+        ? api<{ results: GeoRow[]; throttled?: boolean }>(`/api/public/geocode?q=${encodeURIComponent(query)}`)
+        : Promise.resolve(null),
+    ]);
+    if (my !== seq.current) return;
+    setInternal(rInt.ok ? rInt.rows : []);
+    if (rGeo) {
+      setThrottled(!!(rGeo as { throttled?: boolean }).throttled);
+      setGeo(rGeo.ok ? rGeo.results : []);
+    } else { setGeo(null); setThrottled(false); }
+    setBusy(false);
+  }, []);
+
+  useEffect(() => {
+    const query = q.trim();
+    if (query.length < 2) { setInternal(null); setGeo(null); setThrottled(false); return; }
+    const t = setTimeout(() => { void runSearch(query); }, 420);
+    return () => clearTimeout(t);
+  }, [q, runSearch]);
+
+  // GPS: chi è sul posto riempie l'indirizzo senza digitare
+  const useGps = () => {
+    if (!navigator.geolocation) { toast("Questo browser non espone la posizione: scrivi l'indirizzo.", "err"); return; }
+    void (async () => {
+      const pos = await new Promise<GeolocationPosition | null>(res => navigator.geolocation.getCurrentPosition(p => res(p), () => res(null), { timeout: 9000 }));
+      if (!pos) { toast("Posizione non disponibile: consenti l'accesso oppure cerca a mano.", "err"); return; }
+      const lat = Math.round(pos.coords.latitude * 1e6) / 1e6, lng = Math.round(pos.coords.longitude * 1e6) / 1e6;
+      const res = await api<{ found: boolean; address: { road: string | null; houseNumber: string | null; zoneName: string | null; province: string | null; region: string | null } | null }>(`/api/public/geocode/reverse?lat=${lat}&lng=${lng}`);
+      if (res.ok && res.found && res.address) {
+        const a = res.address;
+        if (a.road) {
+          setDraft({
+            address: a.road, civico: a.houseNumber || "", unit: "",
+            zone: a.zoneName ? { name: a.zoneName, province: a.province, region: a.region, lat, lng } : null,
+            geo: { lat, lng },
+          });
+        } else if (a.zoneName) {
+          setDraftZone({ name: a.zoneName, province: a.province, region: a.region, lat, lng });
+        } else toast("Posizione rilevata ma indirizzo non mappato: scrivilo qui.", "err");
+      } else toast("Posizione rilevata, indirizzo non mappato: scrivilo qui.", "err");
+    })();
+  };
+
+  // scheda interna scelta: controllo «già recensita» + amministratore collegato
+  const pickInternal = async (r: SearchRow) => {
+    const cat = boot!.categories.find(c => c.id === r.entity.categoryId);
+    if (cat?.isPerson) { toast("Le persone fisiche si recensiscono solo con invito o verifica documentale.", "err"); return; }
+    const res = await api<{ myReviewCount?: number; links?: { administrator: { id: string; name: string } | null } }>(`/api/public/entity/${r.entity.id}`);
+    const er = res as { myReviewCount?: number; links?: { administrator: { id: string; name: string } | null } };
+    setPick({ id: r.entity.id, name: r.entity.name, categoryId: r.entity.categoryId }, {
+      n: r.n,
+      adminName: er.links?.administrator?.name || null,
+      zoneId: r.entity.zoneId,
+    });
+    if ((er.myReviewCount ?? 0) > 0) onDup();
+  };
+
+  const zoneRows = q.trim().length >= 2
+    ? (pubZones || []).filter(z => z.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 3)
+    : [];
+  const geoRows = (geo || []).slice(0, 5);
+  const hasResults = !!(internal?.length || zoneRows.length || geoRows.length);
+  // per l'immobile nuovo bastano via + civico: la zona può arrivare anche
+  // dal pin (la risolve il server), ma almeno una traccia deve esserci
+  const canGo = !!rapport && !gated && (pick || draftZone || (draft && via.length >= 3 && civicoOk && (draft.zone || draft.geo)));
+
+  const title = isPlace ? "Dove hai abitato?" : "Che esperienza vuoi raccontare?";
+  const sub = isPlace ? "Scrivi l'indirizzo: al resto pensiamo noi." : `Hai scelto ${pick?.name}. Conferma il rapporto e continua.`;
+
+  return (
+    <>
+      <h1 className="rw-title">{title}</h1>
+      <p className="rw-sub">{sub}</p>
+
+      {/* il campo unico: schede, città, indirizzi */}
+      {gated ? (
+        <Alert kind="warn">
+          <span className="pill pill-amber">Email da confermare</span>{" "}
+          Conferma l&apos;indirizzo dal <a href="#/profilo">collegamento ricevuto via email</a> per pubblicare: intanto puoi preparare tutto.
+        </Alert>
       ) : null}
+      {!pick && !draft && !draftZone ? (
+        <>
+          <div className="rw-search">
+            <input
+              type="search" value={q} autoFocus
+              placeholder="Via Esempio 12, Bologna"
+              aria-label="Cerca indirizzo o scheda"
+              onChange={e => setQ(e.target.value)}
+            />
+            {q ? <button type="button" className="rw-x" aria-label="Cancella ricerca" onClick={() => setQ("")}>×</button> : null}
+          </div>
+          <button type="button" className="link small" style={{ margin: "6px 0 0" }} onClick={useGps}>Usa la mia posizione</button>
+
+          {busy ? <p className="small muted mt2 mb0">Cerco…</p> : null}
+
+          {hasResults ? (
+            <div className="rw-results">
+              {(internal || []).slice(0, 4).map(r => {
+                const cat = boot!.categories.find(c => c.id === r.entity.categoryId);
+                return (
+                  <button type="button" key={r.entity.id} className="pick-card" onClick={() => void pickInternal(r)}>
+                    <span className="pick-ico" style={{ background: cat?.hexColor || "#33658A" }}>{iconSvg(cat?.icon || "immobile", 17)}</span>
+                    <span className="pick-body">
+                      <span className="pick-title">{r.entity.name}</span>
+                      <span className="pick-sub">
+                        {r.entity.address ? dispAddress(r.entity.address, r.entity.streetNumber) || r.entity.subtitle || "" : (r.entity.subtitle || "")}
+                        {r.n > 0 ? ` · ${r.n} ${r.n === 1 ? "recensione" : "recensioni"}` : ""}
+                      </span>
+                    </span>
+                    <span className="pick-tags">
+                      {r.n > 0 ? <Stars score={r.mean} size={12} /> : <span className="pill pill-green">Prima recensione</span>}
+                    </span>
+                  </button>
+                );
+              })}
+              {zoneRows.map(z => (
+                <button type="button" key={z.id} className="pick-card" onClick={() => setDraftZone({ name: z.name, province: null, region: null, lat: z.lat, lng: z.lng, localId: z.id })}>
+                  <span className="pick-ico" style={{ background: "var(--cat-zona)" }}>{iconSvg("zona", 17)}</span>
+                  <span className="pick-body">
+                    <span className="pick-title">{z.name}</span>
+                    <span className="pick-sub">Zona · {z.entityId ? "scheda attiva" : "attivala con la tua recensione"}</span>
+                  </span>
+                  <span className="pick-tags"><span className="pill pill-gray">Zona</span></span>
+                </button>
+              ))}
+              {geoRows.length ? <p className="pick-sect">Dalla mappa</p> : null}
+              {geoRows.map((g, i) => {
+                const street = [g.road, g.houseNumber].filter(Boolean).join(" ");
+                return (
+                  <button type="button" key={i} className="pick-card"
+                    onClick={() => {
+                      if (street) {
+                        setDraft({
+                          address: g.road || "", civico: g.houseNumber || "", unit: "",
+                          zone: g.zoneName ? { name: g.zoneName, province: g.province, region: g.region, lat: g.lat, lng: g.lng } : null,
+                          geo: { lat: g.lat, lng: g.lng },
+                        });
+                      } else if (g.zoneName) {
+                        setDraftZone({ name: g.zoneName, province: g.province, region: g.region, lat: g.lat, lng: g.lng });
+                      }
+                    }}>
+                    <span className="pick-ico" style={{ background: street ? "var(--cat-immobile)" : "var(--cat-zona)" }}>{iconSvg(street ? "immobile" : "zona", 17)}</span>
+                    <span className="pick-body">
+                      <span className="pick-title">{street || g.zoneName || g.name}</span>
+                      <span className="pick-sub">{street ? [g.zoneName, g.province].filter(Boolean).join(" · ") : `${g.kind}${g.province ? ` · ${g.province}` : ""}`}</span>
+                    </span>
+                    <span className="pick-tags"><span className="pill pill-gray">{street ? "Indirizzo" : "Località"}</span></span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : q.trim().length >= 2 && !busy ? (
+            <div className="rw-none">
+              <p className="small muted mb1">Nessun risultato per «{q.trim()}»{throttled ? " — troppe ricerche di fila, attendi qualche secondo" : ""}.</p>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowProposal(true)}>Non la trovi? Proponila</button>
+            </div>
+          ) : null}
+
+          {showProposal ? <SubjectProposal /> : null}
+        </>
+      ) : (
+        <>
+          {/* il box grigio di conferma (grafica del file di riferimento) */}
+          <div className="rw-info">
+            <span className="rw-info-ico">{iconSvg(pick ? (pick.categoryId === "zona" ? "zona" : (boot!.categories.find(c => c.id === pick.categoryId)?.icon || "immobile")) : draft ? "immobile" : "zona", 20)}</span>
+            <span className="rw-info-body">
+              {pick ? (
+                <>
+                  <span className="t">{pick.name}</span>
+                  <span className="s">
+                    {meta && meta.n > 0
+                      ? `Altri hanno scritto ${meta.n} ${meta.n === 1 ? "recensione" : "recensioni"}`
+                      : schedaLabel(pick.categoryId)}
+                  </span>
+                </>
+              ) : draft ? (
+                <>
+                  <span className="t">{dispAddress(draft.address.trim(), draft.civico.trim())}{draft.zone ? ` · ${draft.zone.name}` : ""}</span>
+                  <span className="s">{draft.civico.trim() ? "Nuova scheda per questo indirizzo" : "Manca il numero civico"}</span>
+                  {!draft.civico.trim() ? (
+                    <input className="rw-civico" type="text" inputMode="numeric" autoComplete="off" placeholder="N. civico — es. 12"
+                      value={draft.civico} onChange={e => setDraftWith(setDraft, draft, d => ({ ...d, civico: e.target.value.slice(0, 10) }))} />
+                  ) : null}
+                  <input className="rw-civico" type="text" autoComplete="off" placeholder="Interno o scala (facoltativo)"
+                    value={draft.unit} onChange={e => setDraftWith(setDraft, draft, d => ({ ...d, unit: e.target.value.slice(0, 40) }))} />
+                </>
+              ) : draftZone ? (
+                <>
+                  <span className="t">{draftZone.name}</span>
+                  <span className="s">Nuova scheda zona: si attiva ora</span>
+                </>
+              ) : null}
+            </span>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={clearPick}>Cambia</button>
+          </div>
+
+          {/* proposta di riuso: scheda vicina (pin entro 50 m) */}
+          {nearbyRows && nearbyRows.length ? (
+            <div className="rw-dedup">
+              <p className="small mb1">C&apos;è già una scheda qui vicino:</p>
+              {nearbyRows.map(nb => (
+                <button type="button" key={nb.id} className="pick-card" onClick={() => onUseScheda({ id: nb.id, name: nb.name, categoryId: "immobile" }, { created: false, reused: true })}>
+                  <span className="pick-ico" style={{ background: "var(--cat-immobile)" }}>{iconSvg("immobile", 17)}</span>
+                  <span className="pick-body"><span className="pick-title">{nb.address || nb.name}</span><span className="pick-sub">a {nb.distM} m</span></span>
+                  <span className="pick-tags"><span className="pill pill-green">Usa questa</span></span>
+                </button>
+              ))}
+              <button type="button" className="link small" onClick={() => { onNearby([]); onBuilding(null); }}>No, è un&apos;altra scheda — prosegui</button>
+            </div>
+          ) : null}
+
+          {/* stesso via+civico: le schede del condominio */}
+          {buildingRows && buildingRows.length ? (
+            <div className="rw-dedup">
+              <p className="small mb1">A {dispAddress(via, draft?.civico.trim() || "")} c&apos;è già una scheda:</p>
+              {buildingRows.map(b => {
+                const mine = !!draft?.unit.trim() && normUnit(draft.unit) === b.unitNorm;
+                return (
+                  <button type="button" key={b.id} className="pick-card" onClick={() => onUseScheda({ id: b.id, name: b.name, categoryId: "immobile" }, { created: false, reused: true })}>
+                    <span className="pick-ico" style={{ background: "var(--cat-immobile)" }}>{iconSvg("immobile", 17)}</span>
+                    <span className="pick-body"><span className="pick-title">{b.name}</span><span className="pick-sub">{b.unit || "Edificio intero"}</span></span>
+                    <span className="pick-tags">{mine ? <span className="pill pill-green">Stesso interno</span> : <span className="pill pill-gray">Unità diversa</span>}</span>
+                  </button>
+                );
+              })}
+              <button type="button" className="link small" onClick={() => { onBuilding([]); }}>
+                {draft?.unit.trim() ? `Il mio interno (${draft.unit.trim()}) è un altro — crea la scheda` : "Recensisco l&apos;edificio — crea la scheda"}
+              </button>
+            </div>
+          ) : null}
+
+          {/* il rapporto con il luogo (grafica del file di riferimento) */}
+          {kinds.length ? (
+            <>
+              <p className="rw-q">Che rapporto hai con questo posto?</p>
+              <div className="rw-radios">
+                {kinds.map(k => (
+                  <button type="button" key={k} className={`rw-radio${rapport === k ? " on" : ""}`} onClick={() => onRapport(k)}>{k}</button>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </>
+      )}
+
+      {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
+
+      <div className="rw-actions">
+        <button className="btn btn-primary btn-block btn-lg" disabled={!canGo || busyScheda} onClick={() => void onForward()}>
+          {busyScheda ? "Preparo la scheda…" : "Continua"}
+        </button>
+        <p className="rw-note">Ti servono circa 2 minuti</p>
+      </div>
     </>
   );
 }
 
-/* ---------- Stepper: 1 Soggetto · 2 Luogo · 3 Scheda · 4 Recensione ---------- */
-function Stepper({ labels, current, onJump }: { labels: string[]; current: number; onJump: (i: number) => void }) {
-  return (
-    <ol className="zz-stepper" aria-label="Avanzamento">
-      {labels.map((l, i) => (
-        <Fragment key={l}>
-          {i > 0 ? <span className="zz-step-arrow" aria-hidden="true">›</span> : null}
-          <li
-            className={`zz-step${i === current ? " on" : i < current ? " done" : ""}`}
-            aria-current={i === current ? "step" : undefined}
-            onClick={i < current ? () => onJump(i) : undefined}
-            onKeyDown={i < current ? (e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onJump(i); } }) : undefined}
-            tabIndex={i < current ? 0 : undefined}
-            title={i < current ? `Torna a: ${l}` : undefined}
-          >
-            <span className="zz-dot">{i < current ? <CheckSvg size={11} /> : i + 1}</span>
-            {l}
-          </li>
-        </Fragment>
-      ))}
-    </ol>
-  );
+// helper: aggiorna il draft mantenendo il riferimento alla funzione setter
+function setDraftWith(setDraft: (d: Draft) => void, cur: Draft, fn: (d: Draft) => Draft) {
+  setDraft(fn(cur));
 }
 
-/* ---------- Passo 1: cosa vuoi recensire ---------- */
-function TargetStep({ onPick }: { onPick: (t: Target) => void }) {
-  const { boot, user } = useApp();
-  // C1 — cancello all'inizio, non dopo il modulo: senza email verificata il
-  // server rifiuterebbe tutto alla fine, sprecando i campi compilati
-  const gated = !user.emailVerified;
-  return (
-    <div className="container" style={{ maxWidth: 860, paddingTop: 26 }}>
-      <div className="section-head">
-        <div>
-          <h1 style={{ margin: 0 }}>Scrivi la tua indagine</h1>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            <span className="pill pill-green" title={`Ogni indagine pubblicata attiva la Membership Premium: lettura integrale delle indagini di tutte le schede per ${boot?.settings.premiumDaysPerReview} giorni. Il premio è per il contributo, non per il voto.`}>
-              Premium +{boot?.settings.premiumDaysPerReview} gg
-            </span>{" "}
-            <span className="pill pill-gray" title="Racconti un'esperienza personale, sotto pseudonimo. Segnalazioni e moderazione attive.">Pseudonimo</span>
-          </p>
-        </div>
-      </div>
+function schedaLabel(categoryId: string) {
+  switch (categoryId) {
+    case "immobile": return "Immobile · scrivi la prima recensione";
+    case "zona": return "Zona · scrivi la prima recensione";
+    case "amministratore": return "Amministratore di condominio";
+    case "agenzia": return "Agenzia immobiliare";
+    case "ditta": return "Ditta o professionista della casa";
+    case "consulente": return "Consulente tecnico";
+    default: return "Scheda ZoomZoom";
+  }
+}
 
-      {gated ? (
-        <Alert kind="warn">
-          <span className="pill pill-amber" style={{ marginRight: 8 }}>Email da confermare</span>
-          Conferma l&apos;indirizzo dal <a href="#/profilo">collegamento ricevuto via email</a> prima di scrivere: l&apos;indagine si pubblica solo con email verificata.
-        </Alert>
+/* ---------- Passo 2: Com'è stata la tua esperienza? ---------- */
+function StepEsperienza({ pick, activeCat, rating, motivi, onRating, onMotivi, onForward }: {
+  pick: SelEntity | null;
+  activeCat: CategoryInfo | null;
+  rating: number; motivi: string[];
+  onRating: (r: number) => void; onMotivi: (m: string[]) => void; onForward: () => void;
+}) {
+  const badRating = rating > 0 && rating <= 3;
+  const set = activeCat ? (MOTIVI[activeCat.id] || GENERICI) : GENERICI;
+  const lista = rating > 0 ? (badRating ? set.bad : set.good) : [];
+  const needOne = rating >= 4;
+  const canGo = rating > 0 && (!needOne || motivi.length >= 1);
+
+  const toggle = (m: string) => {
+    if (motivi.includes(m)) onMotivi(motivi.filter(x => x !== m));
+    else if (motivi.length < 3) onMotivi([...motivi, m]);
+  };
+
+  return (
+    <>
+      <h1 className="rw-title">Com&apos;è stata la tua esperienza?</h1>
+      {pick ? (
+        <p className="rw-sub" style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <ChipCat cat={activeCat!} href={false} /> <b>{pick.name}</b>
+        </p>
       ) : null}
 
-      <div className="pick-target" style={{ marginTop: 14 }}>
-        <button className="card card-click" style={{ textAlign: "left" }} disabled={gated} onClick={() => onPick("immobile")}>
-          <h3>
-            <span className="cat-ico" style={{ background: "#33658A", color: "#fff" }}>{iconSvg("immobile", 20)}</span>
-            Un immobile
-          </h3>
-          <p>Appartamento o casa, in qualsiasi comune d&apos;Italia.</p>
-          <div className="zz-badges">
-            <span className="pill pill-green" title="Nessun invito necessario: la scheda nasce dall'indirizzo reale.">Subito</span>
-            <span className="pill pill-gray" title="Trovi la scheda oppure la crei: una scheda per via, civico e interno nella stessa città.">Via + civico + interno</span>
-            <span className="pill pill-gray" title="Nei condomini l'interno o la scala distingue le unità allo stesso civico: ognuna con la sua scheda.">Condomini</span>
-          </div>
-        </button>
-        <button className="card card-click" style={{ textAlign: "left" }} disabled={gated} onClick={() => onPick("zona")}>
-          <h3>
-            <span className="cat-ico" style={{ background: "#4E7D5B", color: "#fff" }}>{iconSvg("zona", 20)}</span>
-            Una zona o città
-          </h3>
-          <p>Dove vivi, lavori o studi: servizi, trasporti, sicurezza.</p>
-          <div className="zz-badges">
-            <span className="pill pill-green">Subito</span>
-            <span className="pill pill-gray" title="Se la scheda manca, si attiva al momento: paesi e frazioni inclusi.">Tutta Italia</span>
-          </div>
-        </button>
-        <button className="card card-click" style={{ textAlign: "left" }} disabled={gated} onClick={() => onPick("altro")}>
-          <h3>
-            <span className="cat-ico" style={{ background: "#6E5E93", color: "#fff" }}>{iconSvg("proprietario", 20)}</span>
-            Altro soggetto
-          </h3>
-          <p>Agenzia, ditta, amministratore, professionista o persona.</p>
-          <div className="zz-badges">
-            <span className="pill pill-amber" title="Le schede esistenti si recensiscono subito; i soggetti nuovi passano dalla revisione dello staff.">Controllo staff</span>
-            <span className="pill pill-gray" title="Le persone fisiche si recensiscono solo con esperienza verificata (invito o documenti).">Persone: verifica</span>
-          </div>
-        </button>
+      <div className="rw-rate" role="radiogroup" aria-label="Valutazione da 1 a 5">
+        {[1, 2, 3, 4, 5].map(v => (
+          <button type="button" key={v} className={rating === v ? "on" : ""} aria-checked={rating === v} role="radio" onClick={() => onRating(v)}>{v}</button>
+        ))}
       </div>
-    </div>
+      <div className="rw-rate-lbl"><span>Pessima</span><span>Ottima</span></div>
+
+      {rating > 0 ? (
+        <>
+          <p className="rw-q">{badRating ? "Cosa non ha funzionato?" : "Cosa ha funzionato meglio?"}</p>
+          <p className="rw-hint">Scegli fino a 3 motivi{needOne ? " — almeno uno" : ""}. Dopo ti faremo solo le domande utili in base a quello che scegli.</p>
+          <div className="rw-chips">
+            {lista.map(m => (
+              <button type="button" key={m} className={`rw-chip${motivi.includes(m) ? " on" : ""}`} aria-pressed={motivi.includes(m)} onClick={() => toggle(m)}>{m}</button>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      <div className="rw-actions">
+        <button className="btn btn-primary btn-block btn-lg" disabled={!canGo} onClick={onForward}>Continua</button>
+        {rating >= 4 && !motivi.length ? <p className="rw-note">Scegli almeno un motivo per continuare</p> : null}
+      </div>
+    </>
   );
 }
 
-/* ---------- Passo 2: il luogo, un solo campo ---------- */
-function PlaceStep({ target, onBack, onInternal, onDraft }: {
-  target: Target;
-  onBack: () => void;
-  onInternal: (ent: SelEntity, note: { created: boolean; reused: boolean }) => void;
-  onDraft: (d: Draft) => void;
+/* ---------- Passo 3: Racconta ---------- */
+function StepRacconta({ rating, motivi, altro, text, activeCat, onAltro, onText, onForward }: {
+  rating: number; motivi: string[]; altro: string[]; text: string;
+  activeCat: CategoryInfo | null;
+  onAltro: (a: string[]) => void; onText: (t: string) => void; onForward: () => void;
 }) {
-  const { boot, toast } = useApp();
-  const [q, setQ] = useState("");
-  const [internal, setInternal] = useState<SearchRow[] | null>(null);
-  const [geoRes, setGeoRes] = useState<GeoRow[] | null>(null);
-  const [busyInt, setBusyInt] = useState(false);
-  const [busyGeo, setBusyGeo] = useState(false);
-  const [throttled, setThrottled] = useState(false);
-  const [gpsStage, setGpsStage] = useState<"idle" | "gps" | "addr">("idle");
-  const [zoneBusy, setZoneBusy] = useState(false);
-  const [pubZones, setPubZones] = useState<PubZone[] | null>(null);
-  const [personBlock, setPersonBlock] = useState<SearchRow | null>(null);
+  const badRating = rating <= 3;
+  const set = activeCat ? (MOTIVI[activeCat.id] || GENERICI) : GENERICI;
+  const needPro = badRating; // il server chiede almeno un aspetto positivo
+  const maxAltro = badRating ? 3 : 2;
+  const textOk = text.trim().length >= 100;
+  const canGo = textOk && (!needPro || altro.length >= 1);
 
-  const zoneName = useCallback((id: string | null) => boot?.zones.find(z => z.id === id)?.name || "", [boot]);
-
-  // zona: elenco delle città già sul catalogo (con la loro scheda, se attiva)
-  useEffect(() => {
-    if (target !== "zona") return;
-    void (async () => {
-      const res = await api<{ zones: PubZone[] }>("/api/public/map");
-      setPubZones(res.ok ? res.zones : []);
-    })();
-  }, [target]);
-
-  // ricerca combinata: schede interne + luoghi della mappa
-  const runSearch = useCallback(async (query: string) => {
-    if (target !== "zona") {
-      setBusyInt(true);
-      const cat = target === "immobile" ? "immobile" : SUBJECT_CATS.join(",");
-      const res = await api<{ rows: SearchRow[] }>(`/api/public/search?cat=${cat}${query ? `&q=${encodeURIComponent(query)}` : ""}`);
-      setInternal(res.ok ? res.rows : []);
-      setBusyInt(false);
-    }
-    if (target !== "altro" && query.length >= 3) {
-      setBusyGeo(true);
-      const res = await api<{ results: GeoRow[]; throttled?: boolean }>(`/api/public/geocode?q=${encodeURIComponent(query)}`);
-      setThrottled(!!(res as { throttled?: boolean }).throttled);
-      setGeoRes(res.ok ? res.results : []);
-      setBusyGeo(false);
-    } else {
-      setGeoRes(null);
-    }
-  }, [target]);
-
-  // ricerca con debounce: i risultati compaiono SOLO se l'utente cerca —
-  // niente elenchi precaricati di schede, la pagina resta pulita
-  useEffect(() => {
-    const query = q.trim();
-    if (query.length < 2) {
-      setGeoRes(null); setThrottled(false); setInternal(null);
-      return;
-    }
-    const t = setTimeout(() => { void runSearch(query); }, 420);
-    return () => clearTimeout(t);
-  }, [q, target, runSearch]);
-
-  // scheda interna già presente: la si usa così com'è (USE del diagramma)
-  const pickInternal = (r: SearchRow) => {
-    const cat = boot?.categories.find(c => c.id === r.entity.categoryId);
-    if (cat?.isPerson) { setPersonBlock(r); return; }
-    onInternal({ id: r.entity.id, name: r.entity.name, categoryId: r.entity.categoryId }, { created: false, reused: true });
+  const toggle = (m: string) => {
+    if (altro.includes(m)) onAltro(altro.filter(x => x !== m));
+    else if (altro.length < maxAltro) onAltro([...altro, m]);
   };
-
-  // città già sul catalogo: scheda attiva → si usa; altrimenti si attiva ora
-  const pickZone = async (z: { id?: string; name: string; lat: number; lng: number; entityId?: string | null }) => {
-    if (z.entityId) { onInternal({ id: z.entityId, name: z.name, categoryId: "zona" }, { created: false, reused: true }); return; }
-    setZoneBusy(true);
-    const res = await api<{ entityId: string; name: string; created: boolean }>("/api/zones", {
-      body: { name: z.name, province: null, region: null, lat: z.lat, lng: z.lng },
-    });
-    setZoneBusy(false);
-    if (res.ok && res.entityId) {
-      toast(res.created ? `Scheda di ${z.name} attivata.` : `Scheda di ${z.name} già pronta.`);
-      onInternal({ id: res.entityId, name: z.name, categoryId: "zona" }, { created: res.created, reused: !res.created });
-    } else {
-      toast("Non riesco ad attivare la scheda della città: riprova tra poco.", "err");
-    }
-  };
-
-  // luogo della mappa: indirizzo o città → minibozza che finisce al passo 3.
-  // Via e civico restano SEPARATI: in un civico possono esserci più unità
-  // (condomini) e la via è la base del confronto con le schede esistenti
-  const pickGeo = (g: GeoRow) => {
-    onDraft({
-      address: g.road || "",
-      civico: g.houseNumber || "",
-      unit: "",
-      zone: g.zoneName ? { name: g.zoneName, province: g.province, region: g.region, lat: g.lat, lng: g.lng } : null,
-      geo: { lat: g.lat, lng: g.lng },
-    });
-  };
-
-  // GPS + reverse geocoding: chi è sul posto preme un bottone e il passo 3
-  // si riempie da solo (indirizzo reale, città, pin). Coordinate al geocoder
-  // pubblico SOLO su azione esplicita.
-  const useGps = () => {
-    if (!navigator.geolocation) { toast("Questo browser non espone la posizione: usa la ricerca.", "err"); return; }
-    setGpsStage("gps");
-    navigator.geolocation.getCurrentPosition(
-      async pos => {
-        const pt = { lat: Math.round(pos.coords.latitude * 1e6) / 1e6, lng: Math.round(pos.coords.longitude * 1e6) / 1e6 };
-        setGpsStage("addr");
-        const res = await api<{ found: boolean; address: { road: string | null; houseNumber: string | null; zoneName: string | null; province: string | null; region: string | null } | null }>(`/api/public/geocode/reverse?lat=${pt.lat}&lng=${pt.lng}`);
-        setGpsStage("idle");
-        if (res.ok && res.found && res.address) {
-          const a = res.address;
-          onDraft({
-            address: a.road || "",
-            civico: a.houseNumber || "",
-            unit: "",
-            zone: a.zoneName ? { name: a.zoneName, province: a.province, region: a.region, lat: pt.lat, lng: pt.lng } : null,
-            geo: pt,
-          });
-        } else {
-          onDraft({ address: "", civico: "", unit: "", zone: null, geo: pt });
-          toast("Posizione rilevata, indirizzo non mappato: lo compili al passo seguente.", "err");
-        }
-      },
-      () => { setGpsStage("idle"); toast("Posizione non disponibile: consenti l'accesso oppure cerca a mano.", "err"); },
-      { timeout: 9000, maximumAge: 30000, enableHighAccuracy: true },
-    );
-  };
-
-  // per la zona: risultati interni = città già sul catalogo
-  const ql = q.trim().toLowerCase();
-  const zoneRows = target === "zona" && pubZones
-    ? (q.trim().length >= 2 ? pubZones.filter(z => z.name.toLowerCase().includes(ql)) : pubZones).slice(0, 8)
-    : [];
-  const noQuery = q.trim().length < 2;
-
-  const title = target === "immobile" ? "Dov'è l'immobile?" : target === "zona" ? "Quale zona o città?" : "Chi vuoi recensire?";
-  const hint = target === "immobile"
-    ? "Cerca l'indirizzo (Via dei Mille 15, Milano) o il nome della scheda."
-    : target === "zona"
-      ? "Cerca qualsiasi comune, paese o frazione d'Italia."
-      : "Cerca per nome: agenzie, ditte, amministratori, professionisti, persone.";
 
   return (
-    <div className="container" style={{ maxWidth: 860, paddingTop: 18 }}>
-      <div className="section-head">
-        <div>
-          <h1 style={{ margin: 0 }}>{title}</h1>
-          <p className="sub" style={{ margin: "6px 0 0" }}>{hint}</p>
-        </div>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>← Cambia soggetto</button>
+    <>
+      <h1 className="rw-title">Racconta la tua esperienza</h1>
+      <p className="rw-sub">
+        {motivi.length ? <>Parti da ciò che hai scelto: <b>{motivi.join(", ")}</b>.</> : <>Cosa è successo, con quali tempi, quali esiti.</>}
+        {" "}Niente dati personali di terzi.
+      </p>
+
+      <textarea className="rw-text" rows={6} value={text} placeholder={motivi.length ? `Es. ${motivi[0].toLowerCase()}: cosa è successo, con quali tempi…` : "Es. i vicini, la manutenzione, i costi…"}
+        aria-label="Descrizione dell'esperienza" onChange={e => onText(e.target.value)} />
+      <p className="rw-countrow">
+        <span className={`zz-count ${textOk ? "ok" : "todo"}`}>{text.trim().length}/100 caratteri</span>
+      </p>
+
+      <p className="rw-q">{needPro ? "Cosa ha funzionato comunque?" : "Da migliorare?"}</p>
+      <p className="rw-hint">{needPro ? "Almeno uno: serve all'indagine." : "Facoltativo."}</p>
+      <div className="rw-chips">
+        {(needPro ? set.good : set.bad).map(m => (
+          <button type="button" key={m} className={`rw-chip${altro.includes(m) ? " on" : ""}`} aria-pressed={altro.includes(m)} onClick={() => toggle(m)}>{m}</button>
+        ))}
       </div>
 
-      {personBlock ? (
-        <Alert kind="warn">
-          <span className="pill pill-amber" style={{ marginRight: 8 }}>Serve esperienza verificata</span>
-          <b>{personBlock.entity.name}</b> è una persona fisica: si recensisce solo con <a href="#/verifica-esperienza">invito del soggetto</a> o <a href="#/verifica-esperienza">verifica documentale</a> — così il badge «verificata» resta affidabile.
-          <div className="row mt2">
-            <a className="btn btn-primary btn-sm" href="#/verifica-esperienza">Verifica la tua esperienza</a>
-            <button className="btn btn-ghost btn-sm" onClick={() => setPersonBlock(null)}>← Altri risultati</button>
-          </div>
-        </Alert>
-      ) : (
-        <>
-          <form className="searchbar" role="search" onSubmit={e => { e.preventDefault(); void runSearch(q.trim()); }}>
-            <input
-              type="search"
-              placeholder={target === "altro" ? "Es. Studio Tecnico Rossi, Impresa Bianchi…" : "Es. Via dei Mille 15, Milano, Alassio…"}
-              aria-label="Cerca luogo o scheda"
-              value={q} onChange={e => setQ(e.target.value)}
-              autoFocus
-            />
-            <button className="btn btn-primary" type="submit" disabled={busyInt || busyGeo}>
-              {busyInt || busyGeo ? "Cerca…" : "Cerca"}
-            </button>
-          </form>
+      <div className="rw-actions">
+        <button className="btn btn-primary btn-block btn-lg" disabled={!canGo} onClick={onForward}>Continua</button>
+        {needPro && !altro.length ? <p className="rw-note">Scegli almeno un aspetto che ha funzionato</p> : null}
+      </div>
+    </>
+  );
+}
 
-          {target !== "altro" ? (
-            <div className="row mt2" style={{ gap: 8 }}>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={useGps} disabled={gpsStage !== "idle"}
-                title="Con il tuo consenso uso il GPS e ricavo via e civico reali dalla cartografia OpenStreetMap. Le coordinate vanno al geocoder solo ora, su tua richiesta.">
-                {gpsStage === "gps" ? "Rilevo la posizione…" : gpsStage === "addr" ? "Cerco l'indirizzo…" : "Usa la mia posizione"}
-              </button>
-              <span className="zz-count" title="In alternativa al GPS: al passo seguente puoi piazzare il pin sulla mappa.">
-                {target === "immobile" ? "GPS o pin sulla mappa" : "GPS per la tua città"}
-              </span>
+/* ---------- Passo 4: Quasi fatto ---------- */
+function StepFine({
+  boot, pick, schedaNote, rating, motivi,
+  photos, setPhotos, honesty, setHonesty, showIdentity, setShowIdentity,
+  adminMini, setAdminMini, adminName, zonaMini, setZonaMini, zoneName, zonaOk,
+  busy, err, gated, onPublish,
+}: {
+  boot: NonNullable<ReturnType<typeof useApp>["boot"]>;
+  pick: SelEntity;
+  schedaNote: { created: boolean; reused: boolean } | null;
+  rating: number; motivi: string[];
+  photos: string[]; setPhotos: (p: string[]) => void;
+  honesty: boolean; setHonesty: (v: boolean) => void;
+  showIdentity: boolean; setShowIdentity: (v: boolean) => void;
+  adminMini: { open: boolean; name: string; score: number; pros: string[]; text: string };
+  setAdminMini: (fn: (m: { open: boolean; name: string; score: number; pros: string[]; text: string }) => { open: boolean; name: string; score: number; pros: string[]; text: string }) => void;
+  adminName: string | null;
+  zonaMini: { open: boolean; servizi: number; trasporti: number; verde: number; pros: string[]; text: string };
+  setZonaMini: (fn: (m: { open: boolean; servizi: number; trasporti: number; verde: number; pros: string[]; text: string }) => { open: boolean; servizi: number; trasporti: number; verde: number; pros: string[]; text: string }) => void;
+  zoneName: string; zonaOk: boolean;
+  busy: boolean; err: string | null; gated: boolean;
+  onPublish: () => void;
+}) {
+  const cat = boot.categories.find(c => c.id === pick.categoryId) || null;
+  const isImmobile = pick.categoryId === "immobile";
+  const giorni = boot.settings.premiumDaysPerReview;
+  const adminCat = boot.categories.find(c => c.id === "amministratore");
+  const zonaCat = boot.categories.find(c => c.id === "zona");
+  const am = adminMini;
+  const zm = zonaMini;
+
+  const adminValid = !am.open || (am.score > 0 && am.pros.length > 0 && am.text.trim().length >= 100 && (adminName || am.name.trim().length >= 3));
+  const zonaValid = !zm.open || (zm.servizi > 0 && zm.trasporti > 0 && zm.verde > 0 && zm.pros.length > 0 && zm.text.trim().length >= 100);
+  const canPublish = honesty && !gated && !busy && adminValid && zonaValid;
+
+  const adminChips = (adminCat ? (MOTIVI.amministratore || GENERICI).good : GENERICI.good);
+  const zonaChips = (MOTIVI.zona || GENERICI).good;
+
+  const toggleChip = (chip: string, max: number, cur: string[]) => {
+    if (cur.includes(chip)) return cur.filter(x => x !== chip);
+    if (cur.length < max) return [...cur, chip];
+    return cur;
+  };
+
+  return (
+    <>
+      <h1 className="rw-title">Quasi fatto</h1>
+
+      {/* riepilogo (grafica del file di riferimento) */}
+      <div className="rw-sum">
+        <span className="rw-info-ico">{iconSvg(cat?.icon || "immobile", 20)}</span>
+        <span className="rw-sum-txt">
+          <span className="t">{pick.name}</span>
+          <span className="s">Valutazione {rating}/5{motivi.length ? ` · ${motivi.length} motivi aggiunti` : ""}</span>
+        </span>
+        {schedaNote?.created ? <span className="pill pill-green">Nuova scheda</span> : schedaNote?.reused ? <span className="pill pill-blue">Scheda esistente</span> : null}
+      </div>
+
+      {/* suggerimenti facoltativi (solo per gli immobili) */}
+      {isImmobile && boot.site.premiumEnabled ? (
+        <>
+          {adminCat ? (
+            <div className={`rw-suggest${am.open ? " open" : ""}`}>
+              {!am.open ? (
+                <div className="rw-suggest-head">
+                  <span className="rw-info-ico" style={{ background: "var(--cat-amministratore)" }}>{iconSvg("amministratore", 18)}</span>
+                  <span className="rw-suggest-txt">
+                    <span className="t">Valuta anche chi gestisce il condominio</span>
+                    <span className="s">{adminName || "Amministratore"} · 4 domande · circa 1 minuto</span>
+                  </span>
+                  <span className="rw-suggest-side">
+                    <span className="rw-badge">+{giorni} giorni Premium</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAdminMini(m => ({ ...m, open: true }))}>Aggiungi</button>
+                  </span>
+                </div>
+              ) : (
+                <div className="rw-suggest-body">
+                  <div className="rw-suggest-head">
+                    <span className="t" style={{ fontWeight: 700 }}>L&apos;amministratore del condominio</span>
+                    <button type="button" className="link small" onClick={() => setAdminMini(m => ({ ...m, open: false }))}>Rimuovi</button>
+                  </div>
+                  {!adminName ? (
+                    <div className="field">
+                      <label htmlFor="am-name">Chi amministra il condominio?</label>
+                      <input id="am-name" maxLength={80} value={am.name} placeholder="Es. Studio Amministrazioni Rossi"
+                        onChange={e => setAdminMini(m => ({ ...m, name: e.target.value }))} />
+                    </div>
+                  ) : null}
+                  <RateRow label="Com'è?" value={am.score} onChange={v => setAdminMini(m => ({ ...m, score: v }))} />
+                  <p className="rw-hint" style={{ marginTop: 10 }}>Cosa funziona? <span className="muted">Almeno uno.</span></p>
+                  <div className="rw-chips">
+                    {adminChips.map(c => (
+                      <button type="button" key={c} className={`rw-chip${am.pros.includes(c) ? " on" : ""}`} aria-pressed={am.pros.includes(c)}
+                        onClick={() => setAdminMini(m => ({ ...m, pros: toggleChip(c, 3, m.pros) }))}>{c}</button>
+                    ))}
+                  </div>
+                  <div className="field" style={{ marginTop: 12 }}>
+                    <label htmlFor="am-text">Due righe <span className="muted">(min 100)</span></label>
+                    <textarea id="am-text" rows={3} value={am.text} placeholder="Es. conti, assemblee, interventi sulle parti comuni…"
+                      onChange={e => setAdminMini(m => ({ ...m, text: e.target.value }))} />
+                    <span className={`zz-count ${am.text.trim().length >= 100 ? "ok" : "todo"}`} style={{ marginTop: 6 }}>{am.text.trim().length}/100 caratteri</span>
+                  </div>
+                </div>
+              )}
             </div>
           ) : null}
 
-          {/* --- risultati interni: schede già su ZoomZoom --- */}
-          {target === "zona" ? (
-            pubZones == null ? <p className="muted mt2">Carico le città…</p> : zoneRows.length || q.trim().length >= 2 ? (
-              <>
-                <p className="pick-sect">Su ZoomZoom {zoneBusy ? <span className="small muted">· attivo la scheda…</span> : null}</p>
-                <div className="pick-list">
-                  {zoneRows.map(z => (
-                    <ZoneCard key={z.id} name={z.name} active={!!z.entityId} busy={zoneBusy} onClick={() => void pickZone({ id: z.id, name: z.name, lat: z.lat, lng: z.lng, entityId: z.entityId })} />
-                  ))}
-                  {!zoneRows.length ? <p className="small muted mb0">Nessuna città del catalogo corrisponde: la cerchi qui sotto, sulla mappa.</p> : null}
+          {zonaOk && zonaCat ? (
+            <div className={`rw-suggest${zm.open ? " open" : ""}`}>
+              {!zm.open ? (
+                <div className="rw-suggest-head">
+                  <span className="rw-info-ico" style={{ background: "var(--cat-zona)" }}>{iconSvg("zona", 18)}</span>
+                  <span className="rw-suggest-txt">
+                    <span className="t">Com&apos;è la zona?</span>
+                    <span className="s">{zoneName} · 3 domande su servizi, trasporti e verde</span>
+                  </span>
+                  <span className="rw-suggest-side">
+                    <span className="rw-badge">+{giorni} giorni Premium</span>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZonaMini(m => ({ ...m, open: true }))}>Rispondi</button>
+                  </span>
                 </div>
-              </>
-            ) : null
-          ) : internal && internal.length ? (
-            <>
-              <p className="pick-sect">Su ZoomZoom — recensibili subito</p>
-              <div className="pick-list">
-                {internal.map(r => {
-                  const cat = boot?.categories.find(c => c.id === r.entity.categoryId);
-                  return (
-                    <button type="button" key={r.entity.id} className="pick-card" onClick={() => pickInternal(r)}>
-                      <span className="pick-ico" style={{ background: cat?.hexColor || "#33658A" }}>{iconSvg(cat?.icon || "immobile", 17)}</span>
-                      <span className="pick-body">
-                        <span className="pick-title">{r.entity.name}</span>
-                        <span className="pick-sub">
-                          {r.entity.address ? dispAddress(r.entity.address, r.entity.streetNumber) || r.entity.subtitle || "" : (r.entity.subtitle || "")}{r.entity.zoneId ? `${(r.entity.address || r.entity.subtitle) ? " · " : ""}${zoneName(r.entity.zoneId)}` : ""}
-                        </span>
-                      </span>
-                      <span className="pick-tags">
-                        {cat?.isPerson ? <span className="pill pill-amber">Verifica richiesta</span> : null}
-                        {r.n > 0
-                          ? <span className="small" style={{ whiteSpace: "nowrap" }}><Stars score={r.mean} size={12} /> {fmt1(r.mean ?? 0)}/10 · {r.n}</span>
-                          : <span className="pill pill-green">Prima indagine</span>}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : internal && !internal.length && !noQuery ? (
-            <Alert kind="info">
-              Nessuna scheda{q.trim() ? ` per “${q.trim()}”` : ""}: {target === "altro" ? "proponila qui sotto." : "cerca il luogo sulla mappa qui sotto e la scheda nasce con la tua indagine."}
-            </Alert>
-          ) : null}
-
-          {/* --- luoghi della mappa (OpenStreetMap) --- */}
-          {target !== "altro" ? (
-            <>
-              {geoRes && geoRes.length ? (
-                <>
-                  <p className="pick-sect" title="Risultati dalla cartografia nazionale OpenStreetMap: città, vie, indirizzi con civico.">Dalla mappa — per creare la scheda</p>
-                  <div className="pick-list">
-                    {geoRes.slice(0, 6).map((g, i) => {
-                      const street = [g.road, g.houseNumber].filter(Boolean).join(" ");
-                      return (
-                        <button type="button" key={i} className="pick-card" onClick={() => pickGeo(g)}>
-                          <span className="pick-ico" style={{ background: street ? "#33658A" : "#4E7D5B" }}>{iconSvg(street ? "immobile" : "zona", 17)}</span>
-                          <span className="pick-body">
-                            <span className="pick-title">{street || g.zoneName || g.name}</span>
-                            <span className="pick-sub">
-                              {street
-                                ? [g.zoneName, g.province].filter(Boolean).join(" · ")
-                                : `${g.kind}${g.province ? ` · ${g.province}` : ""}`}
-                            </span>
-                          </span>
-                          <span className="pick-tags">
-                            {street ? <span className="pill pill-gray">Indirizzo</span> : <span className="pill pill-gray">Località</span>}
-                          </span>
-                        </button>
-                      );
-                    })}
+              ) : (
+                <div className="rw-suggest-body">
+                  <div className="rw-suggest-head">
+                    <span className="t" style={{ fontWeight: 700 }}>{zoneName}</span>
+                    <button type="button" className="link small" onClick={() => setZonaMini(m => ({ ...m, open: false }))}>Rimuovi</button>
                   </div>
-                </>
-              ) : geoRes && !geoRes.length && !noQuery ? (
-                <p className="small muted mt2 mb0">{throttled ? "Troppe ricerche di fila: attendi qualche secondo." : "Nessun luogo trovato sulla mappa: controlla il nome o usa il GPS."}</p>
-              ) : null}
-            </>
-          ) : (
-            <SubjectProposal />
-          )}
+                  <RateRow label="Servizi" value={zm.servizi} onChange={v => setZonaMini(m => ({ ...m, servizi: v }))} />
+                  <RateRow label="Trasporti" value={zm.trasporti} onChange={v => setZonaMini(m => ({ ...m, trasporti: v }))} />
+                  <RateRow label="Verde e aria" value={zm.verde} onChange={v => setZonaMini(m => ({ ...m, verde: v }))} />
+                  <p className="rw-hint" style={{ marginTop: 10 }}>Cosa salveresti della zona? <span className="muted">Almeno uno.</span></p>
+                  <div className="rw-chips">
+                    {zonaChips.map(c => (
+                      <button type="button" key={c} className={`rw-chip${zm.pros.includes(c) ? " on" : ""}`} aria-pressed={zm.pros.includes(c)}
+                        onClick={() => setZonaMini(m => ({ ...m, pros: toggleChip(c, 3, m.pros) }))}>{c}</button>
+                    ))}
+                  </div>
+                  <div className="field" style={{ marginTop: 12 }}>
+                    <label htmlFor="zn-text">Due righe sulla zona <span className="muted">(min 100)</span></label>
+                    <textarea id="zn-text" rows={3} value={zm.text} placeholder="Es. servizi vicini, bus, verde, aria…"
+                      onChange={e => setZonaMini(m => ({ ...m, text: e.target.value }))} />
+                    <span className={`zz-count ${zm.text.trim().length >= 100 ? "ok" : "todo"}`} style={{ marginTop: 6 }}>{zm.text.trim().length}/100 caratteri</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+          <p className="rw-note" style={{ margin: "10px 0 0" }}>Le recensioni extra sono facoltative.</p>
         </>
-      )}
+      ) : null}
+
+      {/* foto facoltative */}
+      {boot.site.photosEnabled ? (
+        <div className="rw-photos">
+          <PhotoInput photos={photos} onChange={setPhotos} />
+        </div>
+      ) : null}
+
+      {/* dichiarazione e pubblicazione */}
+      <label className="checkline" style={{ marginTop: 16 }}>
+        <input type="checkbox" checked={honesty} onChange={e => setHonesty(e.target.checked)} />
+        <span><b>Dichiaro</b> che l&apos;esperienza è personale e rispetto le <a href="#/regole-recensioni">regole</a>: niente dati di terzi, niente finalità promozionali.</span>
+      </label>
+      <label className="checkline" style={{ marginTop: 8 }}>
+        <input type="checkbox" checked={showIdentity} onChange={e => setShowIdentity(e.target.checked)} />
+        <span>Firma anche con pseudonimo <span className="muted">(facoltativo: di default resta anonima)</span></span>
+      </label>
+
+      {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
+
+      <div className="rw-actions">
+        <button className="btn btn-primary btn-block btn-lg" disabled={!canPublish} onClick={onPublish}>
+          {busy ? "Pubblico…" : "Pubblica la recensione"}
+        </button>
+        <p className="rw-note">
+          {gated ? <>Conferma l&apos;email dal <a href="#/profilo">profilo</a> per pubblicare.</>
+            : !honesty ? "Spunta la dichiarazione per pubblicare."
+            : boot.site.premiumEnabled ? <>Ogni recensione pubblicata attiva <b>+{giorni} giorni Premium</b>.</>
+            : "Grazie per il contributo."}
+        </p>
+      </div>
+    </>
+  );
+}
+
+/* ---------- riga di voto 1–5 compatta (per le carte extra) ---------- */
+function RateRow({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <div className="rw-raterow">
+      <span className="rw-raterow-l">{label}</span>
+      <span className="rw-rate s">
+        {[1, 2, 3, 4, 5].map(v => (
+          <button type="button" key={v} className={value === v ? "on" : ""} aria-label={`${label}: ${v}`} onClick={() => onChange(v)}>{v}</button>
+        ))}
+      </span>
     </div>
   );
 }
 
-/* card compatta per una città del catalogo (target zona) */
-function ZoneCard({ name, active, busy, onClick }: { name: string; active: boolean; busy: boolean; onClick: () => void }) {
-  return (
-    <button type="button" className="pick-card" onClick={onClick} disabled={busy}>
-      <span className="pick-ico" style={{ background: "#4E7D5B" }}>{iconSvg("zona", 17)}</span>
-      <span className="pick-body">
-        <span className="pick-title">{name}</span>
-        <span className="pick-sub">{active ? "Scheda attiva · servizi, trasporti, sicurezza, costi" : "Sul catalogo · scheda da attivare"}</span>
-      </span>
-      <span className="pick-tags">
-        {active
-          ? <span className="pill pill-green">Recensibile</span>
-          : <span className="pill pill-amber">Da attivare</span>}
-      </span>
-    </button>
-  );
-}
-
-/* ---------- Altro soggetto: non lo trovi? Proponilo (revisione staff) ---------- */
+/* ---------- «Non la trovi? Proponila» (revisione staff) ---------- */
 function SubjectProposal() {
   const { boot, toast } = useApp();
-  const [open, setOpen] = useState(false);
   const [catId, setCatId] = useState("agenzia");
   const [name, setName] = useState("");
   const [why, setWhy] = useState("");
   const [hp, setHp] = useState("");
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
+  const [sent, setSent] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const subjectCats = (boot?.categories || []).filter(c => c.id !== "immobile" && c.id !== "zona");
-  const whyN = why.trim().length;
-  const canSend = name.trim().length >= 3 && whyN >= 20 && !busy;
+  const canSend = name.trim().length >= 3 && why.trim().length >= 20 && !busy;
 
-  if (done) {
+  if (sent) {
     return (
-      <div className="card mt3">
-        <p className="mb1"><span className="pill pill-amber">In revisione allo staff</span></p>
-        <p className="small mb1">Proposta inviata: <b>{name}</b>. Riceverai l&apos;esito via email{boot?.site.emailDelivery === "demo" ? " (casella demo)" : ""}.</p>
-        <p className="small muted mb0">Alla approvazione la scheda nasce nel catalogo e potrai scriverle la tua indagine.</p>
-        <div className="row mt2">
-          <a className="btn btn-primary btn-sm" href="#/cerca">Torna alla ricerca</a>
-          <a className="btn btn-ghost btn-sm" href="#/profilo">Le mie proposte</a>
-        </div>
+      <div className="card mt2">
+        <p className="small mb1"><span className="pill pill-amber">In revisione</span></p>
+        <p className="small mb0">Proposta inviata: <b>{name}</b>. Riceverai l&apos;esito via email.</p>
       </div>
     );
   }
 
   return (
-    <div className="card mt3">
-      {!open ? (
-        <button type="button" className="btn btn-ghost" onClick={() => setOpen(true)}>+ Non la trovi? Proponila</button>
-      ) : (
-        <form onSubmit={async e => {
-          e.preventDefault();
-          if (!canSend) return;
-          setBusy(true); setErr(null);
-          const res = await api("/api/proposals", { body: { categoryId: catId, name: name.trim(), justification: why.trim(), hp } });
-          setBusy(false);
-          if (res.ok) { setDone(true); toast("Proposta inviata: in revisione allo staff."); }
-          else setErr(res.error);
-        }}>
-          <div className="field">
+    <div className="card mt2">
+      <form onSubmit={async e => {
+        e.preventDefault();
+        if (!canSend) return;
+        setBusy(true); setErr(null);
+        const res = await api("/api/proposals", { body: { categoryId: catId, name: name.trim(), justification: why.trim(), hp } });
+        setBusy(false);
+        if (res.ok) { setSent(true); toast("Proposta inviata: in revisione allo staff."); }
+        else setErr(res.error);
+      }}>
+        <div className="row" style={{ alignItems: "flex-end" }}>
+          <div className="field mb0" style={{ flex: 1, minWidth: 150 }}>
             <label htmlFor="sp-cat">Categoria</label>
             <select id="sp-cat" value={catId} onChange={e => setCatId(e.target.value)}>
               {subjectCats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
-          <div className="field">
+          <div className="field mb0" style={{ flex: 2, minWidth: 170 }}>
             <label htmlFor="sp-name">Nome del soggetto</label>
             <input id="sp-name" value={name} onChange={e => setName(e.target.value)} required minLength={3} placeholder="Es. Studio Tecnico Rossi" />
           </div>
-          <div className="field">
-            <label htmlFor="sp-why">Perché è utile una scheda? <span className="muted">(min 20 caratteri)</span></label>
-            <textarea id="sp-why" value={why} onChange={e => setWhy(e.target.value)} required
-              placeholder="Es. ho ricevuto un servizio da questo soggetto e voglio condividere l'esperienza" />
-            <span className={`zz-count ${whyN >= 20 ? "ok" : "todo"}`} style={{ marginTop: 6 }}>
-              {whyN}/20 caratteri
-            </span>
-          </div>
-          <div className="hp-field"><label htmlFor="sp-hp">Non compilare</label><input id="sp-hp" tabIndex={-1} autoComplete="off" value={hp} onChange={e => setHp(e.target.value)} /></div>
-          {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
-          <div className="row" style={{ justifyContent: "flex-end" }}>
-            <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>Annulla</button>
-            <button className="btn btn-primary" type="submit" disabled={!canSend} title={canSend ? undefined : "Nome (3+ caratteri) e motivazione (20+ caratteri)."}>
-              {busy ? "Invio…" : "Invia proposta"}
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
-  );
-}
-
-/* ---------- Passo 3: controlla la scheda (badge + solo i mancanti) ---------- */
-function ConfirmStep({ target, draft, setDraft, onBack, onReady }: {
-  target: Target;
-  draft: Draft;
-  setDraft: (updater: (d: Draft) => Draft) => void;
-  onBack: () => void;
-  onReady: (ent: SelEntity, note: { created: boolean; reused: boolean }) => void;
-}) {
-  const { boot, toast } = useApp();
-  const [editZone, setEditZone] = useState(!draft.zone);
-  const [editAddr, setEditAddr] = useState(target === "immobile" && draft.address.trim().length < 3);
-  const [editUnit, setEditUnit] = useState(false);
-  const [showMap, setShowMap] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [nearby, setNearby] = useState<NearbyRow[] | null>(null);
-  // schede già esistenti allo stesso indirizzo (via + civico): il condominio
-  // si vede PRIMA di crearne una nuova — ogni unità ha la sua scheda
-  const [building, setBuilding] = useState<BuildingRow[] | null>(null);
-
-  const isImmobile = target === "immobile";
-  const via = draft.address.trim();
-  const civico = draft.civico.trim();
-  const unit = draft.unit.trim();
-
-  // la città scelta dalla mappa può già esistere nel catalogo: se c'è, il suo
-  // id locale serve al controllo delle schede dello stesso civico (building)
-  useEffect(() => {
-    const name = draft.zone?.name?.toLowerCase();
-    if (!name || draft.zone?.localId || !boot?.zones) return;
-    const known = boot.zones.find(z => z.name.toLowerCase() === name);
-    if (known) setDraft(d => (d.zone && !d.zone.localId ? { ...d, zone: { ...d.zone, localId: known.id } } : d));
-  }, [draft.zone, boot, setDraft]);
-  const addrOk = via.length >= 3;
-  const civicoOk = civico.length >= 1;
-  const valid = !!draft.zone && (!isImmobile || (addrOk && civicoOk));
-  const myUnitNorm = normUnit(unit);
-  const fullAddr = dispAddress(via, civico);
-
-  // conferma: proposta di riuso (C6, pin) → schede dello stesso civico →
-  // creazione/dedup (EXIST/CREATE)
-  const confirm = async (skip: { prox?: boolean; building?: boolean } = {}) => {
-    if (busy || !valid) return;
-    setErr(null); setBusy(true);
-
-    if (target === "zona") {
-      const z = draft.zone!;
-      const res = await api<{ entityId: string; created: boolean }>("/api/zones", {
-        body: { name: z.name, province: z.province, region: z.region, lat: z.lat, lng: z.lng },
-      });
-      setBusy(false);
-      if (res.ok && res.entityId) {
-        toast(res.created ? `Scheda di ${z.name} attivata.` : `Scheda di ${z.name} già pronta.`);
-        onReady({ id: res.entityId, name: z.name, categoryId: "zona" }, { created: res.created, reused: !res.created });
-      } else setErr(res.error);
-      return;
-    }
-
-    // immobile — con il pin, prima propongo le schede vicine (entro 50 m)
-    if (draft.geo && !skip.prox) {
-      const nr = await api<{ rows: NearbyRow[] }>(`/api/public/nearby?lat=${draft.geo.lat}&lng=${draft.geo.lng}${draft.zone?.localId ? `&zona=${draft.zone.localId}` : ""}`);
-      if (nr.ok && nr.rows?.length) { setNearby(nr.rows); setBusy(false); return; }
-    }
-    setNearby(null);
-
-    // stesso indirizzo (via + civico): le schede del condominio si vedono
-    // prima di crearne una nuova. Il civico discrimina gli edifici nella
-    // via, l'interno le unità nello stesso civico: se una coincide, si usa
-    if (!skip.building && draft.zone?.localId && addrOk) {
-      const br = await api<{ rows: BuildingRow[] }>(`/api/public/building?zona=${encodeURIComponent(draft.zone.localId)}&via=${encodeURIComponent(via)}&civico=${encodeURIComponent(civico)}`);
-      if (br.ok && br.rows?.length) { setBuilding(br.rows); setBusy(false); return; }
-    }
-    setBuilding(null);
-
-    const z = draft.zone;
-    const res = await api<{ entity: { id: string; name: string } }>("/api/entities", {
-      body: {
-        address: via,
-        streetNumber: civico,
-        unit: unit || undefined,
-        zoneId: z?.localId,
-        zone: z && !z.localId
-          ? { name: z.name, province: z.province, region: z.region, lat: z.lat, lng: z.lng }
-          : undefined,
-        geo: draft.geo ?? undefined,
-      },
-    });
-    setBusy(false);
-    if (res.ok && res.entity) {
-      onReady({ id: res.entity.id, name: res.entity.name, categoryId: "immobile" }, { created: true, reused: false });
-      return;
-    }
-    const ex = (res as { existingId?: string }).existingId;
-    if (ex) {
-      toast("Immobile già presente: uso la scheda esistente.");
-      onReady({ id: ex, name: unit ? `${fullAddr}, ${unit}` : fullAddr, categoryId: "immobile" }, { created: false, reused: true });
-      return;
-    }
-    setErr(res.error);
-  };
-
-  return (
-    <div className="container" style={{ maxWidth: 760, paddingTop: 18 }}>
-      <div className="section-head">
-        <div>
-          <h1 style={{ margin: 0 }}>Controlla la scheda</h1>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            {isImmobile
-              ? <>Serve <span className="pill pill-green">città</span> e <span className="pill pill-green" title="Via e numero civico in un solo campo: i suggerimenti della cartografia li confermano insieme.">indirizzo (via e numero)</span>: il resto è facoltativo.</>
-              : <>Serve la <span className="pill pill-green">località</span>: il resto arriva con l&apos;indagine.</>}
-          </p>
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>← Cambia luogo</button>
-      </div>
-
-      <div className="card">
-        <div className="zz-facts">
-          {/* --- città / località --- */}
-          <div className="zz-fact">
-            <span className="zz-fact-k">{target === "zona" ? "Località" : "Città"}</span>
-            {draft.zone && !editZone ? (
-              <>
-                <span className="zz-fact-v ok"><CheckSvg size={11} /> {draft.zone.name}{draft.zone.province ? ` (${draft.zone.province})` : ""}</span>
-                <span className="spacer" />
-                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditZone(true)}>Modifica</button>
-              </>
-            ) : (
-              <div style={{ flex: 1, minWidth: 220 }}>
-                <PlaceSearch
-                  id="cf-city" localZones={boot?.zones} placeholder="Città, comune o paese…"
-                  selected={null}
-                  onPick={p => {
-                    setDraft(d => ({ ...d, zone: { name: p.zoneName || p.name, province: p.province, region: p.region, lat: p.lat, lng: p.lng, localId: p.localId } }));
-                    setEditZone(false);
-                  }}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* --- indirizzo (via + civico, UN solo campo): il civico distingue
-              gli edifici nella stessa via, l'interno le unità dello stesso
-              civico. Tre stati: intero confermato · campo unico in modifica ·
-              via confermata con solo il numero mancante (ripiego piccolo) --- */}
-          {isImmobile ? (
-            <div className="zz-fact">
-              <span className="zz-fact-k">Indirizzo</span>
-              {addrOk && civicoOk && !editAddr ? (
-                <>
-                  <span className="zz-fact-v ok" title="Via e numero civico: insieme alla città e all'eventuale interno, è la discriminante della scheda."><CheckSvg size={11} /> {fullAddr}</span>
-                  <span className="spacer" />
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditAddr(true)}>Modifica</button>
-                </>
-              ) : addrOk && !editAddr ? (
-                <>
-                  <span className="zz-fact-v ok"><CheckSvg size={11} /> {via}</span>
-                  <div style={{ width: 150 }}>
-                    <input
-                      id="cf-civico" type="text" autoComplete="off" autoFocus={!civicoOk}
-                      aria-label="Numero civico" placeholder="Numero — es. 15"
-                      title="Numero civico: distingue gli edifici nella stessa via, piazza o largo."
-                      value={draft.civico}
-                      onChange={e => setDraft(d => ({ ...d, civico: e.target.value.slice(0, 10) }))}
-                      onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
-                    />
-                  </div>
-                  <span className="pill pill-amber" title="Il luogo scelto non aveva il numero: scrivilo qui (es. 15 o 15/A). In una via possono esserci più edifici: il civico distingue le schede.">Manca il numero</span>
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditAddr(true)} title="Cambia via e numero insieme, con i suggerimenti della cartografia.">Cambia</button>
-                </>
-              ) : (
-                <div style={{ flex: 1, minWidth: 240 }}>
-                  <AddressSearch
-                    id="cf-addr" value={draft.address} onChange={v => setDraft(d => ({ ...d, address: v }))}
-                    placeholder="Via e numero — es. Via dei Mille 15"
-                    fullAddress
-                    onPick={p => {
-                      setDraft(d => ({
-                        ...d,
-                        address: p.road || d.address,
-                        civico: p.houseNumber || d.civico,
-                        geo: d.geo ?? { lat: p.lat, lng: p.lng },
-                        zone: d.zone ?? (p.zoneName ? { name: p.zoneName, province: p.province, region: p.region, lat: p.lat, lng: p.lng } : null),
-                      }));
-                      setEditAddr(false);
-                    }}
-                  />
-                  {!civicoOk ? (
-                    <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}>
-                      <input
-                        id="cf-civico" type="text" autoComplete="off"
-                        aria-label="Numero civico" placeholder="Numero — es. 15 o 15/A"
-                        title="Numero civico: distingue gli edifici nella stessa via, piazza o largo."
-                        style={{ maxWidth: 170 }}
-                        value={draft.civico}
-                        onChange={e => setDraft(d => ({ ...d, civico: e.target.value.slice(0, 10) }))}
-                        onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }}
-                      />
-                      <span className="pill pill-amber" title="Il luogo scelto non aveva il numero: scrivilo qui. Il civico distingue le schede nella stessa via.">Manca il numero</span>
-                    </div>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {/* --- interno/scala: le unità di uno stesso civico (condomini) --- */}
-          {isImmobile ? (
-            <div className="zz-fact">
-              <span className="zz-fact-k" title="Condomini e palazzi con più unità: l'interno (o la scala) distingue le schede allo stesso civico.">Interno/scala</span>
-              {unit && !editUnit ? (
-                <>
-                  <span className="zz-fact-v ok"><CheckSvg size={11} /> {unit}</span>
-                  <span className="spacer" />
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditUnit(true)}>Modifica</button>
-                </>
-              ) : (
-                <div style={{ flex: 1, minWidth: 200, maxWidth: 320 }}>
-                  <input
-                    id="cf-unit" type="text" autoComplete="off"
-                    aria-label="Interno o scala" placeholder="Es. interno 4, scala B"
-                    title="Solo per civici con più unità (condomini): distingue la tua scheda da quella delle altre unità dello stesso indirizzo."
-                    value={draft.unit}
-                    onChange={e => setDraft(d => ({ ...d, unit: e.target.value.slice(0, 40) }))}
-                    onBlur={() => setEditUnit(false)}
-                    onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); setEditUnit(false); } }}
-                  />
-                </div>
-              )}
-              <span className="pill pill-gray" title="Lascia vuoto per la scheda dell'edificio: nei condomini l'interno crea una scheda per unità, ognuna con le sue indagini.">Facoltativo</span>
-            </div>
-          ) : null}
-
-          {/* --- posizione sulla mappa (facoltativa) --- */}
-          {isImmobile ? (
-            <div className="zz-fact">
-              <span className="zz-fact-k">Posizione</span>
-              {draft.geo ? (
-                <span className="zz-fact-v ok" title="Il pin fa comparire l'immobile tra i punti della mappa pubblica."><CheckSvg size={11} /> Pin sulla mappa</span>
-              ) : (
-                <span className="zz-fact-v" title="Senza pin la scheda resta recensibile e cercabile per indirizzo.">Facoltativa</span>
-              )}
-              <span className="spacer" />
-              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setShowMap(s => !s)}>{draft.geo ? "Cambia" : "Aggiungi"}</button>
-            </div>
-          ) : null}
+        <div className="field">
+          <label htmlFor="sp-why">Perché è utile una scheda? <span className="muted">(min 20)</span></label>
+          <textarea id="sp-why" rows={2} value={why} onChange={e => setWhy(e.target.value)} required
+            placeholder="Es. ho ricevuto un servizio e voglio condividere l'esperienza" />
         </div>
-
-        {isImmobile && showMap ? (
-          <div style={{ marginBottom: 14 }}>
-            <LocationPicker value={draft.geo} onChange={g => setDraft(d => ({ ...d, geo: g }))} note="" />
-          </div>
-        ) : null}
-
-        {/* proposta di riuso: scheda vicina entro 50 m (C6) */}
-        {nearby && nearby.length ? (
-          <Alert kind="info">
-            <p className="mb1"><span className="pill pill-blue">Scheda vicina</span> Ho trovato {nearby.length === 1 ? "una scheda" : `${nearby.length} schede`} entro {nearby[0].distM === 0 ? "pochi" : "50"} metri:</p>
-            <div className="pick-list">
-              {nearby.map(nb => (
-                <button type="button" key={nb.id} className="pick-card" onClick={() => onReady({ id: nb.id, name: nb.name, categoryId: "immobile" }, { created: false, reused: true })}>
-                  <span className="pick-ico" style={{ background: "#33658A" }}>{iconSvg("immobile", 17)}</span>
-                  <span className="pick-body">
-                    <span className="pick-title">{nb.address || nb.name}</span>
-                    <span className="pick-sub">a {nb.distM} m dal tuo pin</span>
-                  </span>
-                  <span className="pick-tags"><span className="pill pill-green">Usa questa</span></span>
-                </button>
-              ))}
-            </div>
-            <div className="row mt2">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void confirm({ prox: true })}>No, è un&apos;altra scheda — crea la nuova</button>
-            </div>
-          </Alert>
-        ) : null}
-
-        {/* stesso indirizzo (via + civico): le schede del condominio. Il
-            civico discrimina gli edifici, l'interno le unità: chi riconosce
-            la sua la usa, chi ha un interno diverso crea la sua scheda */}
-        {building && building.length ? (
-          <Alert kind="info">
-            <p className="mb1">
-              <span className="pill pill-blue" title="Stesso civico: in un condominio ogni unità ha la sua scheda, l'edificio pure.">Stesso indirizzo</span>{" "}
-              A <b>{fullAddr}</b> {building.length === 1 ? "c’è già una scheda" : `ci sono già ${building.length} schede`}:
-            </p>
-            <div className="pick-list">
-              {building.map(b => {
-                const same = !!myUnitNorm && b.unitNorm === myUnitNorm;
-                const toks = (s: string) => new Set(s.split(" ").filter(Boolean));
-                const subset = (a: Set<string>, bb: Set<string>) => { for (const t of a) if (!bb.has(t)) return false; return true; };
-                const similar = !same && !!myUnitNorm && !!b.unitNorm
-                  && (subset(toks(myUnitNorm), toks(b.unitNorm)) || subset(toks(b.unitNorm), toks(myUnitNorm)));
-                return (
-                  <button type="button" key={b.id} className="pick-card" onClick={() => onReady({ id: b.id, name: b.name, categoryId: "immobile" }, { created: false, reused: true })}>
-                    <span className="pick-ico" style={{ background: "#33658A" }}>{iconSvg("immobile", 17)}</span>
-                    <span className="pick-body">
-                      <span className="pick-title">{b.name}</span>
-                      <span className="pick-sub">{b.unit ? b.unit : "Edificio intero · senza interno"}</span>
-                    </span>
-                    <span className="pick-tags">
-                      {same
-                        ? <span className="pill pill-green" title="Il tuo interno coincide con questa scheda: riusala per non creare un doppione.">Stesso interno</span>
-                        : similar
-                          ? <span className="pill pill-amber" title="L'interno somiglia al tuo: controlla bene prima di crearne uno nuovo.">Interno simile</span>
-                          : <span className="pill pill-gray">{b.unit ? "Unità diversa" : "Senza interno"}</span>}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="row mt2">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void confirm({ prox: true, building: true })}>
-                {unit ? `Il mio interno (${unit}) è un altro — crea la scheda` : "Recensisco l'edificio — crea la scheda"}
-              </button>
-            </div>
-          </Alert>
-        ) : null}
-
+        <div className="hp-field"><label htmlFor="sp-hp">Non compilare</label><input id="sp-hp" tabIndex={-1} autoComplete="off" value={hp} onChange={e => setHp(e.target.value)} /></div>
         {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
-
-        <div className="row" style={{ justifyContent: "flex-end", alignItems: "center", gap: 10 }}>
-          {!valid ? (
-            <span className="zz-count todo" title="La città si sceglie dai suggerimenti; l'indirizzo (via e numero) si conferma dal campo unico: la via vuole almeno 3 caratteri e il numero almeno 1 (es. 15 o 15/A).">
-              Manca: {[!draft.zone ? "città" : "", !addrOk || !civicoOk ? "indirizzo (via e numero)" : ""].filter(Boolean).join(" · ")}
-            </span>
-          ) : null}
-          <button className="btn btn-primary" disabled={!valid || busy} onClick={() => void confirm()}>
-            {busy ? "Preparo la scheda…" : "Conferma e continua"}
-          </button>
+        <div className="row" style={{ justifyContent: "flex-end" }}>
+          <button className="btn btn-primary btn-sm" type="submit" disabled={!canSend}>{busy ? "Invio…" : "Invia proposta"}</button>
         </div>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- Passo 4: la recensione (modulo unico, validazione inline) ---------- */
-function ReviewStep({ sel, schedaNote, onBack, onDone }: {
-  sel: SelEntity;
-  schedaNote: { created: boolean; reused: boolean } | null;
-  onBack: () => void;
-  onDone: (entityId: string, reviewId: string, premiumDays: number) => void | Promise<void>;
-}) {
-  const { boot, toast } = useApp();
-  const cat = boot?.categories.find(c => c.id === sel.categoryId) || null;
-  const [kind, setKind] = useState("");
-  const [form, setForm] = useState<FormState>({
-    kind: "", score: 5, crit: {} as Record<string, number>,
-    priceAmount: "", priceUnit: "", priceKind: "Concluso/pagato",
-    pros: "", cons: "", text: "", honesty: false, hp: "", showIdentity: false,
-  });
-  const [photos, setPhotos] = useState<string[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  // C7 — "hai già recensito questa scheda?" PRIMA di far compilare il modulo
-  const [dup, setDup] = useState<"loading" | "mine" | "ok">("loading");
-
-  useEffect(() => { if (cat?.experienceKinds.length) setKind(cat.experienceKinds[0]); }, [cat]);
-
-  useEffect(() => {
-    void (async () => {
-      const res = await api<{ myReviewCount?: number; myReviewId?: string | null }>(`/api/public/entity/${sel.id}`);
-      setDup(res.ok && (res.myReviewCount ?? 0) > 0 ? "mine" : "ok");
-    })();
-  }, [sel.id]);
-
-  if (!boot || !cat) return <div className="container section"><p className="muted">Caricamento criteri…</p></div>;
-
-  // validazione inline (C8) — stesse regole del server, che resta l'autorità
-  const textLen = form.text.trim().length;
-  const prosN = countLines(form.pros);
-  const priceN = Number(form.priceAmount);
-  const priceBad = form.priceAmount !== "" && (!Number.isFinite(priceN) || priceN <= 0 || priceN > 100_000_000);
-  const okText = textLen >= 100, okPros = prosN >= 1, okHonesty = form.honesty, okPrice = !priceBad;
-  const canSend = okText && okPros && okHonesty && okPrice && !!kind && !busy;
-
-  if (dup === "loading") {
-    return <div className="container section" style={{ maxWidth: 760 }}><p className="muted">Controllo le tue indagini…</p></div>;
-  }
-
-  if (dup === "mine") {
-    return (
-      <div className="container section" style={{ maxWidth: 640 }}>
-        <h1>Indagine già scritta</h1>
-        <Alert kind="info">
-          <span className="pill pill-amber" style={{ marginRight: 8 }}>Una per scheda</span>
-          Su <b>{sel.name}</b> c&apos;è già la tua indagine: ogni scheda accetta un&apos;indagine per utente. Puoi aggiornarla con una <b>rettifica motivata</b> (entro {boot.settings.rettificaDays} giorni dalla pubblicazione o dall&apos;ultimo aggiornamento).
-        </Alert>
-        <div className="row mt2">
-          <a className="btn btn-primary" href={`#/scheda/${sel.id}`}>Vai alla scheda e rettifica</a>
-          <a className="btn btn-ghost" href="#/profilo">Le mie indagini</a>
-        </div>
-      </div>
-    );
-  }
-
-  if (cat.isPerson) {
-    return (
-      <div className="container section" style={{ maxWidth: 640 }}>
-        <h1>Serve una esperienza verificata</h1>
-        <Alert kind="warn">
-          <span className="pill pill-amber" style={{ marginRight: 8 }}>Persone fisiche</span>
-          <b>{sel.name}</b> è una persona fisica: le sue recensioni nascono solo con l&apos;<b>invito del soggetto</b> o la <b>verifica documentale</b> dell&apos;esperienza. È ciò che rende affidabile il badge «verificata».
-        </Alert>
-        <div className="row mt2">
-          <a className="btn btn-primary" href="#/verifica-esperienza">Verifica la tua esperienza</a>
-          <button className="btn btn-ghost" onClick={onBack}>← Cambia soggetto</button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="container" style={{ maxWidth: 760, paddingTop: 18, paddingBottom: 30 }}>
-      <div className="section-head">
-        <div>
-          <h1 style={{ margin: 0 }}>L&apos;indagine</h1>
-          <p className="sub" style={{ margin: "6px 0 0", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            <ChipCat cat={cat} href={false} /> <b>{sel.name}</b>
-            {schedaNote?.created ? <span className="pill pill-green" title="La scheda è nata adesso, con i dati che hai confermato.">Nuova scheda</span> : null}
-            {schedaNote?.reused ? <span className="pill pill-blue" title="Stai usando una scheda già presente nel catalogo.">Scheda esistente</span> : null}
-            <span className="pill pill-gray" title="Senza invito o verifica documentale l&apos;indagine è marcata «esperienza dichiarata». Puoi verificarla in ogni momento successivo.">Dichiarata</span>
-            {boot.site.premiumEnabled ? (
-              <span className="pill pill-green" title={`Pubblicando ottieni ${boot.settings.premiumDaysPerReview} giorni di Membership Premium: lettura integrale delle indagini di tutte le schede. Il premio è per il contributo, non per il voto.`}>
-                Premium +{boot.settings.premiumDaysPerReview} gg
-              </span>
-            ) : null}
-          </p>
-        </div>
-        <button className="btn btn-ghost btn-sm" onClick={onBack}>← Cambia soggetto</button>
-      </div>
-
-      <div className="card">
-        <form onSubmit={async e => {
-          e.preventDefault();
-          if (!canSend) return;
-          setErr(null); setBusy(true);
-          const res = await api<{ reviewId: string; entityId: string; photos?: { added: number; skipped: number }; premium: { grantedDays: number } | null }>("/api/reviews", {
-            body: { entityId: sel.id, experienceKind: kind, ...form, photos },
-          });
-          setBusy(false);
-          if (res.ok) {
-            if (res.photos && res.photos.skipped > 0) toast(`${res.photos.skipped} ${res.photos.skipped === 1 ? "foto non valida è stata" : "foto non valide sono state"} scartata/e: l&apos;indagine è comunque pubblicata.`, "err");
-            await onDone(res.entityId, res.reviewId, res.premium?.grantedDays || 0);
-          } else setErr(res.error);
-        }}>
-          <div className="field">
-            <label htmlFor="rv-kind">Che esperienza hai avuto?</label>
-            <select id="rv-kind" required value={kind} onChange={e => setKind(e.target.value)}>
-              {cat.experienceKinds.map(k => <option key={k} value={k}>{k}</option>)}
-            </select>
-          </div>
-          <ReviewFields cat={cat} form={form} setForm={setForm} />
-          <PhotoInput photos={photos} onChange={setPhotos} enabled={!!boot.site.photosEnabled} />
-          <label className="checkline mb2" title="Di default sull&apos;indagine compare solo la tua categoria di appartenenza (es. «Affittuario»): né nome né foto. Attiva qui soltanto se vuoi firmarla anche con pseudonimo e foto profilo, per questa sola indagine.">
-            <input type="checkbox" checked={form.showIdentity} onChange={e => setForm(f => ({ ...f, showIdentity: e.target.checked }))} />
-            <span>Firma anche con pseudonimo e foto <span className="muted">(facoltativo: di default compare solo la tua categoria)</span></span>
-          </label>
-          <label className="checkline mb2">
-            <input type="checkbox" checked={form.honesty} onChange={e => setForm(f => ({ ...f, honesty: e.target.checked }))} required />
-            <span><b>Dichiarazione:</b> l&apos;esperienza è personale e rispetto le <a href="#/regole-recensioni">regole</a>: niente dati di terzi senza autorizzazione, niente finalità promozionali.</span>
-          </label>
-
-          {/* stato del modulo in tempo reale: stessi requisiti del server */}
-          <div className="zz-counts" aria-live="polite">
-            <span className={`zz-count ${okText ? "ok" : "todo"}`}>Testo {textLen}/100</span>
-            <span className={`zz-count ${okPros ? "ok" : "todo"}`}>Pro {prosN}</span>
-            <span className={`zz-count ${photos.length ? "ok" : ""}`}>Foto {photos.length}/3</span>
-            <span className={`zz-count ${okHonesty ? "ok" : "todo"}`}>Dichiarazione</span>
-            <span
-              className={`zz-count ${form.showIdentity ? "" : "ok"}`}
-              title={form.showIdentity
-                ? "L&apos;indagine sarà firmata con pseudonimo e foto profilo."
-                : "Sull&apos;indagine compare solo la tua categoria: né pseudonimo né foto."}
-            >
-              {form.showIdentity ? "Con firma" : "Anonima"}
-            </span>
-          </div>
-
-          <div className="hp-field"><label htmlFor="orv-hp">Non compilare</label><input id="orv-hp" tabIndex={-1} autoComplete="off" value={form.hp} onChange={e => setForm(f => ({ ...f, hp: e.target.value }))} /></div>
-          {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
-          <button
-            className="btn btn-primary btn-block" type="submit" disabled={!canSend}
-            title={!canSend ? "Completa i requisiti segnati in ambra qui sopra (il server applica le stesse regole)." : undefined}
-          >
-            {busy ? "Pubblico…" : "Pubblica l&apos;indagine"}
-          </button>
-          <p className="small muted" style={{ marginTop: 10, marginBottom: 0 }}>
-            Pubblichi senza invito: l&apos;esperienza resta <b>dichiarata</b> — <a href="#/verifica-esperienza">verificabile dopo</a> con invito o documenti. Segnalazioni e moderazione restano attive.
-          </p>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- Dopo la pubblicazione: due righe sull'amministratore ----------
-   Percorso chiuso (raggruppare schede): chi ha appena pubblicato l'indagine
-   sull'immobile dove abita ha l'esperienza diretta con chi lo amministra — la
-   mini-indagine nasce VERIFICATA, la scheda dell'amministratore nasce o si
-   riusa (dedup per nome nella stessa zona) e il condominio viene collegato:
-   nella scheda dell'amministratore compaiono tutti i condomini che amministra. */
-function LinkedAdminOffer({ condominio, onSkip }: {
-  condominio: { entityId: string; reviewId: string; name: string };
-  onSkip: () => void;
-}) {
-  const { boot, toast, refreshBoot } = useApp();
-  const cat = boot?.categories.find(c => c.id === "amministratore") || null;
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState("");
-  const [adminName, setAdminName] = useState("");
-  const [score, setScore] = useState(5);
-  const [crit, setCrit] = useState<Record<string, number>>({});
-  const [pros, setPros] = useState("");
-  const [cons, setCons] = useState("");
-  const [text, setText] = useState("");
-  const [honesty, setHonesty] = useState(false);
-  const [hp, setHp] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => { if (cat?.experienceKinds.length) setKind(k => k || cat.experienceKinds[0]); }, [cat]);
-
-  // stesse regole del server (che resta l'autorità)
-  const okName = adminName.trim().length >= 3;
-  const okPros = pros.trim().length >= 3;
-  const okText = text.trim().length >= 100;
-  const canSend = okName && okPros && okText && honesty && !!kind && !busy;
-
-  const send = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSend) return;
-    setErr(null); setBusy(true);
-    const res = await api<{ reviewId: string; entityId: string; alreadyReviewed?: boolean }>("/api/reviews/linked", {
-      body: {
-        parentReviewId: condominio.reviewId, adminName: adminName.trim(),
-        experienceKind: kind, score, crit, pros, cons, text, honesty, hp,
-      },
-    });
-    setBusy(false);
-    if (!res.ok) { setErr(res.error); return; }
-    toast(res.alreadyReviewed
-      ? "Avevi già un'indagine su questo amministratore: il condominio è comunque collegato alla sua scheda."
-      : "Indagine sull'amministratore pubblicata: condominio collegato.");
-    await refreshBoot();
-    navigate(`#/scheda/${res.entityId}`);
-  };
-
-  return (
-    <div className="container" style={{ maxWidth: 640, paddingTop: 18, paddingBottom: 30 }}>
-      {!open ? (
-        <div className="card">
-          <div className="premium-card-head">
-            <h1 style={{ margin: 0, fontSize: "1.2rem" }}>Indagine pubblicata</h1>
-            <span className="pill pill-green">grazie</span>
-          </div>
-          <p className="small mb1">La tua indagine su <b>{condominio.name}</b> è online. Il Premium, se previsto, è già attivo sul tuo profilo.</p>
-          {cat ? (
-            <>
-              <p className="small mb2">
-                <span className="pill pill-blue">Vivi in condominio?</span>{" "}
-                Spendete <b>due righe sul vostro amministratore</b>: la sua scheda nasce all&apos;istante (o si riusa se esiste già), il condominio viene collegato e chi cerca il palazzo trova anche chi lo amministra.
-              </p>
-              <div className="row">
-                <button className="btn btn-primary" onClick={() => setOpen(true)}>Sì, due righe sull&apos;amministratore</button>
-                <button className="btn btn-ghost" onClick={onSkip}>Vai alla scheda pubblicata →</button>
-              </div>
-            </>
-          ) : (
-            <div className="row">
-              <button className="btn btn-primary" onClick={onSkip}>Vai alla scheda pubblicata →</button>
-            </div>
-          )}
-        </div>
-      ) : cat ? (
-        <div className="card">
-          <div className="section-head" style={{ paddingTop: 0 }}>
-            <div>
-              <h1 style={{ margin: 0, fontSize: "1.25rem" }}>L&apos;amministratore</h1>
-              <p className="sub" style={{ margin: "6px 0 0" }}>
-                Mini-indagine su chi amministra <b>{condominio.name}</b>: nasce <span className="pill pill-green" title="L'esperienza è quella di chi vive nell'edificio appena recensito: la verifica deriva dall'indagine pubblicata.">verificata</span> e il condominio viene collegato alla sua scheda.
-              </p>
-            </div>
-          </div>
-          <form onSubmit={send}>
-            <div className="field">
-              <label htmlFor="la-kind">Che esperienza hai avuto?</label>
-              <select id="la-kind" required value={kind} onChange={e => setKind(e.target.value)}>
-                {cat.experienceKinds.map(k => <option key={k} value={k}>{k}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="la-name">Chi amministra il condominio?</label>
-              <input id="la-name" required maxLength={80} value={adminName}
-                placeholder="Es. Studio Amministrazioni Rossi"
-                onChange={e => setAdminName(e.target.value)} />
-              <span className="hint">Il nome dello studio o dell&apos;amministratore, come lo conoscete. Se la scheda esiste già la riusiamo, così i condomini restano uniti.</span>
-            </div>
-            <div className="field">
-              <label htmlFor="la-score">Voto complessivo (0–10)</label>
-              <div className="range-wrap">
-                <input type="range" id="la-score" min={0} max={10} step={0.5} value={score}
-                  onChange={e => setScore(Number(e.target.value))} aria-describedby="la-score-val" />
-                <span className="range-val" id="la-score-val" aria-live="polite">{fmt1(score)}</span>
-              </div>
-            </div>
-            <details>
-              <summary className="small">Valuta anche i criteri (facoltativo: conti, trasparenza, parti comuni…)</summary>
-              <fieldset>
-                <legend className="small muted">Se non li tocchi non incidono sul voto complessivo.</legend>
-                {cat.criteria.map(c => (
-                  <div className="field" key={c.key}>
-                    <label htmlFor={`la-crit-${c.key}`}>{c.label}</label>
-                    <div className="range-wrap">
-                      <input type="range" id={`la-crit-${c.key}`} min={0} max={10} step={0.5}
-                        value={crit[c.key] ?? 5}
-                        onChange={e => setCrit({ ...crit, [c.key]: Number(e.target.value) })}
-                        aria-describedby={`la-crit-${c.key}-val`} />
-                      <span className="range-val" id={`la-crit-${c.key}-val`} aria-live="polite">{fmt1(crit[c.key] ?? 5)}</span>
-                    </div>
-                  </div>
-                ))}
-              </fieldset>
-            </details>
-            <div className="field">
-              <label htmlFor="la-pros">Un pregio, in una riga</label>
-              <input id="la-pros" required value={pros} maxLength={120}
-                placeholder="Es. conti chiari e preventivi sempre approvati"
-                onChange={e => setPros(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="la-cons">Una criticità, in una riga <span className="muted">(facoltativa)</span></label>
-              <input id="la-cons" maxLength={120} value={cons}
-                placeholder="Es. interventi ordinari lenti"
-                onChange={e => setCons(e.target.value)} />
-            </div>
-            <div className="field">
-              <label htmlFor="la-text">Due righe sull&apos;esperienza</label>
-              <textarea id="la-text" rows={4} required value={text}
-                placeholder="Com&apos;è vivere amministrati da questo studio: assemblee, conti, parti comuni, interventi…"
-                onChange={e => setText(e.target.value)} />
-              <span className="hint">Almeno 100 caratteri: serve a chi cerca di decidere.</span>
-            </div>
-            <label className="checkline mb2">
-              <input type="checkbox" checked={honesty} onChange={e => setHonesty(e.target.checked)} required />
-              <span><b>Dichiarazione:</b> l&apos;esperienza è personale e rispetto le <a href="#/regole-recensioni">regole</a>: niente dati di terzi senza autorizzazione, niente finalità promozionali.</span>
-            </label>
-            <div className="hp-field"><label htmlFor="la-hp">Non compilare</label><input id="la-hp" tabIndex={-1} autoComplete="off" value={hp} onChange={e => setHp(e.target.value)} /></div>
-            <div className="zz-counts" aria-live="polite">
-              <span className={`zz-count ${okName ? "ok" : "todo"}`}>Nome</span>
-              <span className={`zz-count ${okPros ? "ok" : "todo"}`}>Pregio</span>
-              <span className={`zz-count ${okText ? "ok" : "todo"}`}>Testo {text.trim().length}/100</span>
-              <span className={`zz-count ${honesty ? "ok" : "todo"}`}>Dichiarazione</span>
-            </div>
-            {err ? <p className="error-msg" style={{ display: "block" }}>{err}</p> : null}
-            <button className="btn btn-primary btn-block" type="submit" disabled={!canSend}>
-              {busy ? "Pubblico…" : "Pubblica le due righe"}
-            </button>
-          </form>
-          <p className="small muted mt2 mb0">Hai cambiato idea? <button className="link" onClick={onSkip}>Salta e vai alla scheda pubblicata</button>.</p>
-        </div>
-      ) : (
-        <div className="card">
-          <p className="small mb1">La tua indagine su <b>{condominio.name}</b> è online.</p>
-          <div className="row"><button className="btn btn-primary" onClick={onSkip}>Vai alla scheda pubblicata →</button></div>
-        </div>
-      )}
+      </form>
     </div>
   );
 }

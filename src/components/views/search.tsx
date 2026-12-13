@@ -77,10 +77,8 @@ export function SearchView() {
       </div>
       {rows && !rows.length ? (
         <Alert kind="info">
-          Nessun risultato. Se l&apos;immobile che cerchi non è ancora qui, puoi <a href="#/recensione"><b>aggiungerlo tu dall&apos;indirizzo</b></a> e avviare la prima indagine della community: niente catalogo vuoto, il primo mattone lo porti tu (con {boot.settings.premiumDaysPerReview} giorni di Premium).
-          {boot.site.periziaBachecaEnabled && boot.site.consulentiEnabled ? (
-            <><br />Oppure <a href={`#/indagine${p.q ? `?addr=${encodeURIComponent(p.q)}` : ""}`}><b>chiedi un&apos;indagine professionale</b></a> per questo indirizzo: geometri, ingegneri e periti della zona ricevono la richiesta e il primo che accetta consegna una relazione scritta (con pagamento tracciato e consegna entro {boot.settings.periziaDeadlineDays} giorni).</>
-          ) : null}
+          Nessun risultato{p.q ? <> per «{p.q}»</> : null}. {boot.site.openReviewsEnabled ? <>Non c&apos;è? <a href="#/recensione"><b>Aggiungilo tu dall&apos;indirizzo</b></a>{boot.settings.premiumDaysPerReview ? <> (+{boot.settings.premiumDaysPerReview} giorni Premium)</> : null}.</> : null}
+          {boot.site.periziaBachecaEnabled && boot.site.consulentiEnabled ? <> Oppure <a href={`#/indagine${p.q ? `?addr=${encodeURIComponent(p.q)}` : ""}`}>chiedi un&apos;indagine professionale</a>.</> : null}
         </Alert>
       ) : null}
       <div className="grid grid-side">
@@ -128,7 +126,7 @@ export function SearchView() {
                 </select>
               </div>
             </div>
-            <p className="hint mb0 mt1">Mostra le schede con almeno un prezzo dichiarato in questo intervallo. Gli importi sono dichiarati dai recensori e non sono verificati dalla piattaforma.</p>
+            <p className="hint mb0 mt1">Importi dichiarati dai recensori, non verificati.</p>
           </fieldset>
           <label className="checkline mb2">
             <input type="checkbox" checked={form.suff} onChange={e => setForm(f => ({ ...f, suff: e.target.checked }))} />
@@ -144,7 +142,6 @@ export function SearchView() {
             </select>
           </div>
           <button className="btn btn-primary btn-block" type="submit">Applica filtri</button>
-          <p className="small muted mt2 mb0">Zone e quartieri si cercano nella <a href="#/mappa">mappa</a> e nelle schede zona.</p>
         </form>
         <div>
           <p aria-live="polite" className="muted">

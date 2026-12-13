@@ -1281,7 +1281,7 @@ export function MapLegend() {
       </span>
       Qualità bassa → alta
       <span className="leg-few" aria-hidden="true" style={{ background: MAP_SCALE.few }}></span> Pochi dati
-      <span className="small muted">Vista Italia: regioni colorate per reputazione · zoomando: province e poi la suddivisione in tutti i comuni d&apos;Italia, colorati dove ci sono recensioni (confini comunali: dati ISTAT) · i chip dell&apos;indicatore colorano per Servizi, Trasporti, Sicurezza, Verde e aria, Costi · fuori dall&apos;Italia oscurato · Cartografia © MapTiler, © OpenStreetMap contributors</span>
+      <span className="small muted">Regioni e province colorate per reputazione, zoomando i comuni (confini ISTAT) · Cartografia © MapTiler, © OpenStreetMap contributors</span>
     </div>
   );
 }

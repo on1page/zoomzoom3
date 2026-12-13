@@ -138,7 +138,7 @@ export function Header() {
           ) : (
             <>
               <a className="btn btn-ghost btn-accedi" href="#/accedi">Accedi</a>
-              <a className="btn btn-primary" href="#/registrati">Registrati</a>
+              <a className="btn btn-primary btn-registrati" href="#/registrati">Registrati</a>
             </>
           )}
           <button className="burger" aria-label="Apri il menu" aria-expanded={mobileOpen}

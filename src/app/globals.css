@@ -108,13 +108,24 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.5em 0; }
 .link:hover { color: var(--navy-soft); }
 
 /* ---------- Hero ---------- */
-.hero { background: linear-gradient(180deg, var(--navy-deep), var(--navy)); color: #EAF0F7; padding: 54px 0 58px; }
-.hero h1 { color: #fff; font-size: 2.3rem; max-width: 720px; margin-bottom: .4em; }
+.hero { background: linear-gradient(180deg, var(--navy-deep), var(--navy)); color: #EAF0F7; padding: 44px 0 40px; }
+.hero h1 { color: #fff; font-size: 2.15rem; max-width: 780px; margin-bottom: .6em; }
 .hero h1 em { color: var(--gold); font-style: normal; }
-.hero p.lead { color: #C6D3E1; max-width: 640px; font-size: 1.06rem; }
-.hero-box { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: var(--radius); padding: 22px; margin-top: 26px; }
-.hero-badges { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+/* la ricerca è il primo elemento dopo il titolo: l'azione viene prima delle
+   spiegazioni, il resto dell'hero (nota, badge, presentazione) è corredo */
+.hero-search { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.hero-search .searchbar { flex: 2 1 520px; }
+.hero-note { color: #C6D3E1; font-size: .84rem; margin: 10px 0 0; }
+.hero p.lead { color: #B9C9D9; max-width: 640px; font-size: .92rem; margin: 16px 0 0; }
+.hero-badges { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
 .hero-badge { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); color: #DCE6F0; font-size: .82rem; padding: 5px 11px; border-radius: 999px; display: inline-flex; gap: 7px; align-items: center; }
+/* pulsanti dell'hero: la ricerca è l'azione primaria (oro, tinta del brand);
+   «Scrivi un indirizzo» è l'azione secondaria, per chi cerca la scheda della
+   propria esperienza (vale giorni Premium) */
+.btn-hero-primary { background: var(--gold); color: #1E2A36; }
+.btn-hero-primary:hover { background: #D8B33B; color: #1E2A36; }
+.btn-hero-cta { background: rgba(255,255,255,.12); color: #fff; border-color: rgba(255,255,255,.5); }
+.btn-hero-cta:hover { background: rgba(255,255,255,.22); color: #fff; }
 
 /* ---------- Barra di ricerca ---------- */
 .searchbar { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -620,6 +631,15 @@ table.table { width: 100%; border-collapse: collapse; font-size: .9rem; }
   .stat-grid { grid-template-columns: 1fr 1fr; }
   .footer-grid { grid-template-columns: 1fr; }
   .crit-row { grid-template-columns: 1fr 52px; }
+  /* hero compatto: ricerca, pulsante e CTA dentro il primo fold a 375px,
+     senza mezza pagina di presentazione prima di poter cercare */
+  .hero { padding: 22px 0 20px; }
+  .hero h1 { font-size: 1.5rem; margin-bottom: .55em; }
+  .hero-search .searchbar { flex: 1 1 100%; }
+  .hero .searchbar select { display: none; } /* filtro categoria disponibile in #/cerca */
+  .hero .searchbar input[type="search"] { flex: 1 1 0; min-width: 0; }
+  .hero .searchbar .btn { padding-left: 14px; padding-right: 14px; }
+  .hero p.lead { font-size: .85rem; }
   /* su schermi stretti la CTA resta nel menu burger (mobile-cta): qui il
      pulsante dell'header farebbe sforare la riga oltre il viewport */
   .header-inner .btn-scrivi { display: none; }
@@ -911,3 +931,128 @@ table.table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .pick-target .card h3 { display: flex; align-items: center; gap: 9px; margin: 0 0 2px; }
 .pick-target .card p { margin: 0; font-size: .84rem; color: var(--ink-soft); }
 .pick-target .zz-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+
+/* ============================================================
+Recensione in 4 passi (rw-*): grafica dai file di riferimento —
+barra «Passo X di 4», radio ampie, voto 1–5 a cerchi, chip dei
+motivi, riepilogo e carte dei suggerimenti. Mobile-first.
+============================================================ */
+.rw { max-width: 660px; padding-bottom: 30px; }
+.rw-top { padding-top: 18px; }
+.rw-top-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.rw-back { border: 0; background: none; font-size: 1.3rem; line-height: 1; color: var(--navy); cursor: pointer; padding: 4px 10px; border-radius: var(--radius-s); font-family: inherit; }
+.rw-back:hover { background: var(--navy-mist); }
+.rw-step-label { font-size: .78rem; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; color: var(--ink-soft); }
+.rw-bar { height: 5px; border-radius: 999px; background: var(--navy-mist); overflow: hidden; }
+.rw-bar > span { display: block; height: 100%; background: var(--navy); border-radius: 999px; transition: width .35s ease; }
+.rw-title { font-size: 1.6rem; margin: 22px 0 4px; }
+.rw-sub { color: var(--ink-soft); font-size: .93rem; margin: 0 0 16px; }
+
+/* campo di ricerca unico del passo 1 */
+.rw-search { position: relative; }
+.rw-search input[type="search"] { width: 100%; padding: 13px 40px 13px 14px; font-size: 1rem; border: 1.5px solid var(--line); border-radius: var(--radius-s); background: var(--surface); }
+.rw-search input[type="search"]:focus { outline: none; border-color: var(--navy); box-shadow: 0 0 0 3px rgba(23,51,79,.12); }
+/* il clear è il nostro «×» in basso a destra: quello nativo di Chromium
+   compare accanto e i due si sovrappongono, va nascosto */
+.rw-search input[type="search"]::-webkit-search-cancel-button,
+.rw-search input[type="search"]::-webkit-search-decoration { display: none; -webkit-appearance: none; }
+.rw-x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: 0; background: none; font-size: 1.15rem; color: var(--ink-soft); cursor: pointer; padding: 8px 10px; border-radius: 999px; }
+.rw-x:hover { background: var(--navy-mist); color: var(--ink); }
+.rw-results { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+/* la barra d'azione è sticky: le carte in fondo alla lista devono poter
+   scorrere sopra di essa quando prendono il focus o vengono cliccate */
+.rw-results .pick-card { scroll-margin-bottom: 96px; }
+.rw-none { margin-top: 14px; }
+
+/* il box grigio di conferma: scheda o indirizzo scelto */
+.rw-info { display: flex; align-items: flex-start; gap: 11px; background: #EFF2F5; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 13px 14px; margin: 4px 0 6px; }
+.rw-info-ico { width: 38px; height: 38px; border-radius: 10px; background: var(--navy-mist); color: var(--navy); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.rw-info-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rw-info-body .t, .rw-suggest-head .t { display: block; font-weight: 700; font-size: .93rem; color: var(--ink); }
+.rw-info-body .s, .rw-suggest-head .s { display: block; font-size: .79rem; color: var(--ink-soft); }
+.rw-civico { margin-top: 8px; width: 100%; max-width: 260px; padding: 8px 10px; font-size: .9rem; border: 1px solid #C9D2DB; border-radius: 8px; background: #fff; }
+
+/* proposte di riuso (dedup) */
+.rw-dedup { border: 1px solid #D7E3F0; background: #F4F8FC; border-radius: var(--radius-s); padding: 12px 14px; margin: 10px 0 4px; }
+.rw-dedup .pick-list { margin: 8px 0; }
+
+/* domanda e radio ampie (grafica del file di riferimento) */
+.rw-q { font-weight: 700; font-size: 1.02rem; margin: 22px 0 10px; color: var(--ink); }
+.rw-radios { display: flex; flex-direction: column; gap: 9px; }
+.rw-radio { display: flex; align-items: center; gap: 13px; width: 100%; text-align: left; background: var(--surface); border: 1.5px solid var(--line); border-radius: var(--radius-s); padding: 14px 15px; font-size: .95rem; cursor: pointer; color: var(--ink); font-family: inherit; transition: border-color .12s, background .12s; }
+.rw-radio::before { content: ""; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #B9C4CF; background: #fff; flex: none; transition: border-color .12s, box-shadow .12s; }
+.rw-radio:hover { border-color: var(--navy); }
+.rw-radio.on { border-color: var(--navy); background: #F0F5FA; font-weight: 700; }
+.rw-radio.on::before { border-color: var(--navy); box-shadow: inset 0 0 0 4.5px var(--navy); }
+
+/* voto 1–5 a cerchi (grafica del file di riferimento) */
+.rw-rate { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.rw-rate button { width: 54px; height: 54px; border-radius: 50%; border: 1.5px solid var(--line); background: var(--surface); font-size: 1.3rem; font-weight: 700; cursor: pointer; color: var(--ink); font-family: inherit; transition: background .12s, color .12s, border-color .12s; }
+.rw-rate button:hover { border-color: var(--navy); }
+.rw-rate button.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.rw-rate-lbl { display: flex; justify-content: space-between; font-size: .76rem; font-weight: 600; color: var(--ink-soft); margin-top: 8px; }
+.rw-rate.s button { width: 38px; height: 38px; font-size: .95rem; }
+.rw-raterow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.rw-raterow-l { font-weight: 700; font-size: .9rem; }
+
+/* chip dei motivi (grafica del file di riferimento) */
+.rw-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.rw-chip { border: 1.5px solid var(--line); background: var(--surface); border-radius: 999px; padding: 10px 16px; font-size: .9rem; font-weight: 600; cursor: pointer; color: var(--ink); font-family: inherit; transition: background .12s, color .12s, border-color .12s; }
+.rw-chip:hover { border-color: var(--navy); }
+.rw-chip.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.rw-hint { font-size: .82rem; color: var(--ink-soft); margin: 8px 0 12px; }
+
+/* passo 3: testo */
+.rw-text { width: 100%; padding: 12px 14px; font-size: .97rem; border: 1.5px solid var(--line); border-radius: var(--radius-s); background: var(--surface); font-family: inherit; }
+.rw-text:focus { outline: none; border-color: var(--navy); box-shadow: 0 0 0 3px rgba(23,51,79,.12); }
+.rw-countrow { margin: 6px 0 4px; }
+
+/* passo 4: riepilogo e carte dei suggerimenti */
+.rw-sum { display: flex; align-items: center; gap: 11px; background: #F0F5FA; border: 1px solid #D7E3F0; border-radius: var(--radius-s); padding: 13px 14px; margin-top: 14px; }
+.rw-sum .t { display: block; font-weight: 700; font-size: .95rem; }
+.rw-sum .s { display: block; font-size: .82rem; color: var(--ink-soft); }
+.rw-suggest { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 14px; margin-top: 10px; box-shadow: var(--shadow-1); }
+.rw-suggest-head { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+.rw-suggest-head .rw-info-ico { width: 34px; height: 34px; }
+.rw-suggest-body .rw-suggest-head { margin-bottom: 6px; }
+.rw-badge { background: var(--gold-pale); color: var(--gold-text); border-radius: 999px; padding: 3px 10px; font-size: .74rem; font-weight: 800; white-space: nowrap; }
+.rw-photos { margin-top: 14px; }
+
+/* barra d'azione fissa in fondo (grafica del file di riferimento) */
+.rw-actions { position: sticky; bottom: 0; margin-top: 26px; padding: 14px 0 6px; background: linear-gradient(180deg, rgba(246,245,240,0) 0%, var(--paper) 26%); }
+.rw-actions .btn-lg { padding: 15px 20px; font-size: 1.05rem; }
+.rw-note { text-align: center; font-size: .8rem; color: var(--ink-soft); margin: 9px 0 6px; }
+/* i campi che prendono il focus (testo della carta extra) devono potersi
+   scrollare sopra la barra sticky, non finirci sotto */
+.rw .field, .rw-text, .rw-civico { scroll-margin-bottom: 118px; }
+
+@media (max-width: 420px) {
+  .rw-rate { gap: 6px; }
+  .rw-rate button { width: 52px; height: 52px; }
+  .rw-title { font-size: 1.4rem; }
+}
+
+/* perch fidarsi: fila di garanzie, una riga ciascuna */
+.trust-row { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.trust-item { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 12px 14px; box-shadow: var(--shadow-1); }
+.trust-item p { margin: 6px 0 0; font-size: .87rem; color: var(--ink-soft); }
+
+/* su schermi stretti il nick lungo non deve spingere il burger fuori vista:
+   resta l'avatar, il nome apre dal menu a tendina */
+@media (max-width: 560px) {
+  .user-menu-btn > span:last-child { display: none; }
+  .user-menu-btn { padding: 5px 6px; }
+}
+/* testo e colonna d'azione delle carte suggerimento: il testo non si
+   schiaccia mai (base 200px); badge + pulsante si impilano a destra e su
+   schermi stretti scendono sotto, allineati a destra */
+.rw-suggest-txt { flex: 1 1 200px; min-width: 0; }
+.rw-suggest-side { display: flex; flex-direction: column; align-items: stretch; gap: 6px; flex: 0 0 auto; margin-left: auto; }
+.rw-suggest-side .rw-badge { text-align: center; }
+.rw-sum-txt { flex: 1 1 140px; min-width: 0; }
+/* header anonimo su mobile: Accedi/Registrati vivono nel menu burger, qui
+   farebbero sforare la riga oltre il viewport */
+@media (max-width: 560px) {
+  .header-inner .btn-accedi,
+  .header-inner .btn-registrati { display: none; }
+}
