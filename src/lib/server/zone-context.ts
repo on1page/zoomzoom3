@@ -36,6 +36,10 @@ import { db } from "@/lib/db";
 import type { ZoneCoveragePayload } from "@/lib/map-criteria";
 
 export const COVERAGE_RADIUS_M = 500;
+// fonte e licenza dichiarate in scheda: uniche costanti, usate sia nel
+// payload verso il client sia nelle righe messe in cache (colonne obbligatorie)
+export const COVERAGE_SOURCE = "OpenStreetMap (Overpass): servizi entro 500 m dal centro";
+export const COVERAGE_LICENSE = "© OpenStreetMap contributors (ODbL)";
 const STALE_MS = 30 * 24 * 3600 * 1000; // 30 giorni
 // timeout per singolo mirror: il failover è sequenziale, quindi nel caso
 // peggiore (tutti i mirror lenti) l'importazione rinuncia dopo ~24 s e la
@@ -184,6 +188,16 @@ function importFailed(): ZoneCoveragePayload {
 async function importZoneCoverage(zoneId: string): Promise<Map<string, ZoneCoveragePayload> | null> {
   const zone = await db.zone.findUnique({ where: { id: zoneId } });
   if (!zone) return null;
+  // sonda di accessibilità della tabella delle coperture (P2021 = tabella
+  // assente nel database, es. schema non applicato): meglio rendersene conto
+  // PRIMA di interrogare Overpass, così non si sprecano quote per una
+  // importazione che non può essere nemmeno salvata in cache
+  try {
+    await db.zoneCoverage.count({ where: { zoneId } });
+  } catch (e) {
+    console.error(`[zone-context] tabella ZoneCoverage non accessibile (schema non applicato al database?): ${(e as Error).message}`);
+    return null; // importazione «non riuscita»: la scheda mostra il dato non disponibile, MAI un 500
+  }
   const elements = await fetchOverpass(zone.gpsLat, zone.gpsLng, COVERAGE_RADIUS_M);
   if (elements == null) return null; // importazione non riuscita: nessun valore
   const out = new Map<string, ZoneCoveragePayload>();
@@ -194,16 +208,28 @@ async function importZoneCoverage(zoneId: string): Promise<Map<string, ZoneCover
     const value = Math.round((100 * present) / total);
     out.set(crit, {
       value, radiusM: COVERAGE_RADIUS_M,
-      source: "OpenStreetMap (Overpass): servizi entro 500 m dal centro",
+      source: COVERAGE_SOURCE,
       date: new Date().toISOString(),
-      license: "© OpenStreetMap contributors (ODbL)",
+      license: COVERAGE_LICENSE,
       isDemo: false,
     });
-    await db.zoneCoverage.upsert({
-      where: { zoneId_criterion: { zoneId, criterion: crit } },
-      create: { zoneId, criterion, value, found, categoriesJson: JSON.stringify(counts) },
-      update: { value, found, categoriesJson: JSON.stringify(counts), fetchedAt: new Date() },
-    });
+    try {
+      await db.zoneCoverage.upsert({
+        where: { zoneId_criterion: { zoneId, criterion: crit } },
+        // source e license sono colonne OBBLIGATORIE dello schema (dichiarazione
+        // di fonte e licenza sempre visibili in scheda): senza di loro l'upsert
+        // fallisce a ogni giro e la cache non verrebbe mai scritta
+        create: {
+          zoneId, criterion: crit, value, found, categoriesJson: JSON.stringify(counts),
+          source: COVERAGE_SOURCE, license: COVERAGE_LICENSE,
+        },
+        update: { value, found, categoriesJson: JSON.stringify(counts), fetchedAt: new Date() },
+      });
+    } catch (e) {
+      // la cache è un'ottimizzazione: se un singolo salvataggio fallisce il
+      // valore calcolato viene comunque restituito (importato, non cachato)
+      console.error(`[zone-context] cache non scrivibile per ${zoneId}/${crit}: ${(e as Error).message}`);
+    }
   }
   return out;
 }
@@ -231,8 +257,17 @@ export async function zoneContext(
   const zone = await db.zone.findUnique({ where: { id: zoneId }, select: { id: true } });
   if (!zone) return null;
 
-  const cached = await db.zoneCoverage.findMany({ where: { zoneId } });
-  const byCrit = new Map(cached.map(c => [c.criterion, c]));
+  // lettura della cache: se la tabella non è accessibile (schema non
+  // applicato, P2021) la scheda degrada onestamente su «dato non
+  // disponibile» con importazione non riuscita — MAI un 500 al browser
+  let byCrit: Map<string, { criterion: string; value: number | null; radiusM: number; fetchedAt: Date; source: string; license: string }>;
+  try {
+    const cached = await db.zoneCoverage.findMany({ where: { zoneId } });
+    byCrit = new Map(cached.map(c => [c.criterion, c]));
+  } catch (e) {
+    console.error(`[zone-context] cache non leggibile per ${zoneId} (schema non applicato al database?): ${(e as Error).message}`);
+    return { coverage: coverageFor(criteriaList, new Map()), imported: false };
+  }
   // serve un'importazione quando manca anche un solo indicatore previsto
   // (o la cache più recente è stantia): una sola interrogazione per zona
   const stale = coverageCriterionKeys().some(k => {

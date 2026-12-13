@@ -126,7 +126,10 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
         authorCategory: r.authorCategory,
         showIdentity: r.showIdentity,
         mine: own,
-        avatarUrl: r.showIdentity && r.author
+        // URL dell'avatar SOLO se l'autore è visibile per nome E ha davvero
+        // una foto: altrimenti il front mostrerebbe le iniziali e il browser
+        // emetterebbe una richiesta destinata al 404 (rumore in console)
+        avatarUrl: r.showIdentity && r.author && r.hasAvatar
           ? `/api/public/avatar/${encodeURIComponent(r.author)}`
           : null,
         score: r.score,

@@ -15,6 +15,9 @@ export type PublicReview = {
   author: string | null;
   authorCategory: string | null; // categoria d'appartenenza dichiarata (snapshot alla pubblicazione)
   showIdentity: boolean; // l'autore ha autorizzato nickname + foto profilo
+  // l'autore ha MATERIALMENTE una foto profilo: evita che il front punti a
+  // /api/public/avatar/<nick> per utenti senza foto (richieste 404 in console)
+  hasAvatar: boolean;
   score: number;
   criteria: Record<string, number>;
   criteriaLabels: Record<string, string> | null; // etichette dello snapshot d'epoca
@@ -55,6 +58,20 @@ export async function publicReviewsForEntity(entityId: string): Promise<PublicRe
       premiumGrant: { select: { revokedAt: true } },
     },
   });
+  // chi ha DAVVERO una foto profilo, tra i soli autori visibili per nome
+  // (showIdentity): una sola query leggera per nickname, senza mai
+  // trasportare i blob delle foto — serve a costruire l'URL avatar SOLO
+  // dove esiste una foto, eliminando le richieste destinate al 404
+  const visibleNicks = [...new Set(revs.filter(r => r.showIdentity).map(r => r.user.nickname))];
+  // «disabled: false» per coerenza con la rotta /api/public/avatar, che non
+  // serve le foto degli account disabilitati: senza questo filtro per un
+  // utente sospeso resterebbe un URL destinato al 404 (rumore in console)
+  const withAvatar = visibleNicks.length
+    ? new Set((await db.user.findMany({
+        where: { nickname: { in: visibleNicks }, disabled: false, NOT: { avatarData: null } },
+        select: { nickname: true },
+      })).map(u => u.nickname))
+    : new Set<string>();
   return revs.map(r => {
     let labels: Record<string, string> | null = null;
     if (r.criteriaVersion) {
@@ -69,6 +86,7 @@ export async function publicReviewsForEntity(entityId: string): Promise<PublicRe
       author: r.showIdentity ? r.user.nickname : null,
       authorCategory: r.authorCategory,
       showIdentity: r.showIdentity,
+      hasAvatar: r.showIdentity && withAvatar.has(r.user.nickname),
       score: r.score,
       criteria: JSON.parse(r.criteriaJson) as Record<string, number>,
       criteriaLabels: labels,
