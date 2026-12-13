@@ -57,6 +57,9 @@ export async function GET() {
       // percorso ② del modello D11: piani in vendita (prezzi dichiarati)
       premiumPlansEnabled: settings.premiumPlansEnabled,
       premiumPlans: settings.premiumPlans,
+      // pacchetti di crediti per le domande (a chi ci ha vissuto e al proprietario)
+      creditPacksEnabled: settings.creditPacksEnabled,
+      creditPacks: settings.creditPacks,
       // percorso ③: termini dichiarati dell'indagine professionale
       periziaDeadlineDays: settings.periziaDeadlineDays,
       bachecaExpiryDays: settings.bachecaExpiryDays,

@@ -1,6 +1,6 @@
 // ZoomZoom — schema del database (Prisma + SQLite)
 // Nota: SQLite non supporta array o enum nativi: i valori enumerati sono
-//  validati a livello applicativo (src/lib/validation.ts) e i JSON sono serializzati.
+// validati a livello applicativo (src/lib/validation.ts) e i JSON sono serializzati.
 
 generator client {
   provider = "prisma-client-js"
@@ -11,7 +11,6 @@ datasource db {
   url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
-
 model User {
   id              String    @id @default(cuid())
   email           String    @unique
@@ -89,6 +88,8 @@ model User {
   residentAvailabilities ResidentAvailability[]
   // registro dei crediti per le domande agli ex residenti
   creditEntries      CreditEntry[]
+  // ordini di acquisto dei pacchetti di crediti (bonifico tracciato, K8)
+  creditOrders       CreditOrder[]      @relation("creditOrders")
 
   @@index([role])
 }
@@ -873,6 +874,33 @@ model SubscriptionOrder {
   @@index([status])
 }
 
+/* Ordine di acquisto di un pacchetto di crediti per le domande
+   (a chi ci ha vissuto e al proprietario). Pagamento come gli
+   abbonamenti: bonifico tracciato con causale-codice CRE-XXXXXX e
+   registrazione dello staff (super amministratore); alla registrazione
+   nasce il movimento CreditEntry di kind «purchase». Nessun circuito
+   automatico: Stripe resta l'evoluzione successiva, non un prerequisito. */
+model CreditOrder {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("creditOrders", fields: [userId], references: [id], onDelete: Cascade)
+  packSlug    String   // slug del pacchetto (singolo | pack-5 | pack-10…)
+  packName    String   // nome del pacchetto al momento dell'ordine (storico)
+  credits     Int      // crediti accreditati alla registrazione
+  priceCents  Int      // importo da versare
+  code        String   @unique // causale del bonifico, es. CRE-4K7F2Q
+  // pending (in attesa del bonifico registrato dallo staff) | paid (crediti
+  // accreditati) | cancelled (annullato dall'utente o dallo staff)
+  status      String   @default("pending")
+  paymentRef  String?  // riferimento del bonifico registrato dallo staff
+  creditedAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+}
+
 /* ============================================================
    SCHEDA TECNICA DEGLI IMMOBILI — anno di costruzione e ultimo
    intervento. Un dato attivo per scheda e per tipo: nasce
@@ -956,6 +984,9 @@ model ResidentQuestion {
   asker       User      @relation("residentQuestions", fields: [askerId], references: [id], onDelete: Cascade)
   // 3 | 5 | 10 | 0 (= tutti gli anni) — fasce fisse
   bandYears   Int
+  // destinatario della domanda: residents (ex residenti del registro, default)
+  // | owner (il proprietario che ha rivendicato la scheda dell'immobile)
+  addressee   String    @default("residents")
   // testo della domanda, max 500 caratteri, controllo automatico anti-contatto
   text        String
   // open | answered | expired | refunded | closed (staff)
@@ -1050,7 +1081,7 @@ model CreditEntry {
   id        String   @id @default(cuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // grant | consume | refund
+  // grant | purchase | consume | refund
   kind      String
   amount    Int      // +N concessione/rimborso, -1 consumo
   note      String?

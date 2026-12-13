@@ -3,7 +3,8 @@
 // con l'impostazione spenta TUTTE le azioni rispondono 404 e il blocco
 // non compare sulla scheda).
 //
-//   question        → crea la domanda (1 credito, fasce fisse, screening)
+//   question        → crea la domanda (1 credito, fasce fisse, screening),
+//                     con destinatario: residents (ex residenti) o owner
 //   availability    → opt-in/out «disponibile a rispondere» per una scheda
 //                     dove l'utente ha pubblicato un'indagine
 //   accept|refuse|ignore → gestione di una consegna da parte del destinatario
@@ -31,6 +32,7 @@ type Body = {
   entityId?: string;
   band?: unknown;
   text?: unknown;
+  addressee?: unknown; // residents | owner
   deliveryId?: string;
   answerId?: string;
   reason?: string;
@@ -58,6 +60,7 @@ export async function POST(req: Request) {
           entityId: String(p.entityId),
           band: p.band,
           text: p.text,
+          addressee: p.addressee,
         });
         if (!res.ok) return fail(res.error, res.code ?? 400);
         return NextResponse.json({ ok: true, credits: res.credits });

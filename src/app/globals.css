@@ -1120,3 +1120,27 @@ motivi, riepilogo e carte dei suggerimenti. Mobile-first.
 .rc-q { font-size: .98rem; margin: 10px 0 6px; white-space: pre-wrap; }
 .rc-delivery, .rc-question { padding-top: 14px; }
 .rc-profile .pill { margin-left: 6px; }
+
+/* ---- Ricerca della home: pannello dei suggerimenti sull'hero scuro ---- */
+.hero-search { position: relative; flex: 2 1 260px; }
+.hero-search input[type="search"] { width: 100%; }
+.hero-search .geo-results {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 2000;
+  margin: 0; background: #fff; color: var(--ink, #1F2933);
+  box-shadow: 0 12px 32px rgba(10, 25, 45, .32);
+  border-radius: 12px; max-height: 62vh; overflow: auto;
+}
+.hero-search .geo-results button strong { font-size: .88rem; color: var(--ink, #1F2933); }
+.hero-sec-title {
+  display: block; font-size: .68rem; text-transform: uppercase; letter-spacing: .07em;
+  color: var(--ink-soft, #5B6770); padding: 10px 12px 4px; background: var(--paper, #F6F4EE);
+}
+@media (max-width: 560px) {
+  .hero .searchbar .hero-search { flex: 1 1 0; min-width: 0; }
+}
+
+/* ---- Scheda immobile: percezione di chi ci ha vissuto ---- */
+.percep-sheet { padding-top: 16px; border-left: 4px solid #C9A227; }
+
+/* ---- Domande sul immobile: riga del destinatario scelto ---- */
+.rc-target-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }

@@ -108,7 +108,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ section: strin
         });
         await sweepExpiredQuestions();
         const settings = await getSettings();
-        const [questions, credits, pending, reported] = await Promise.all([
+        const [questions, credits, pending, reported, creditOrders] = await Promise.all([
           db.residentQuestion.findMany({
             orderBy: { createdAt: "desc" },
             take: 100,
@@ -129,6 +129,11 @@ export async function GET(_req: Request, ctx: { params: Promise<{ section: strin
           }),
           db.residentDelivery.count({ where: { status: "pending" } }),
           db.residentQuestion.count({ where: { reportedAt: { not: null } } }),
+          db.creditOrder.findMany({
+            orderBy: { createdAt: "desc" },
+            take: 100,
+            include: { user: { select: { nickname: true, email: true } } },
+          }),
         ]);
         return NextResponse.json({
           ok: true,
@@ -141,6 +146,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ section: strin
             entityName: q.entity.name,
             asker: q.asker ? { nickname: q.asker.nickname, email: q.asker.email } : null,
             band: q.bandYears,
+            addressee: q.addressee,
             text: q.text,
             status: q.status,
             answersCount: q.answersCount,
@@ -162,6 +168,18 @@ export async function GET(_req: Request, ctx: { params: Promise<{ section: strin
               hiddenAt: a.hiddenAt ? a.hiddenAt.toISOString() : null,
               responder: a.responder ? { nickname: a.responder.nickname, email: a.responder.email } : null,
             })),
+          })),
+          creditOrders: creditOrders.map(o => ({
+            id: o.id,
+            user: o.user ? { nickname: o.user.nickname, email: o.user.email } : null,
+            packName: o.packName,
+            credits: o.credits,
+            priceCents: o.priceCents,
+            code: o.code,
+            status: o.status,
+            paymentRef: o.paymentRef,
+            createdAt: o.createdAt.toISOString(),
+            creditedAt: o.creditedAt ? o.creditedAt.toISOString() : null,
           })),
           credits: credits.map(c => ({
             id: c.id,

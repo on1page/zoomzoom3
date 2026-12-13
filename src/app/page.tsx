@@ -16,6 +16,7 @@ import { InviteView, ProposeView, SubjectAreaView, UpdateReviewView, VerifyExper
 import { WriteReviewOpenView } from "@/components/views/write-review-open";
 import { ConsulenteView, ConsulenteRequestFormView, ConsulenteRequestsView, IndagineProView } from "@/components/views/consulente";
 import { SubscriptionView } from "@/components/views/abbonamento";
+import { CreditiView } from "@/components/views/crediti";
 import { ResidentContactPage } from "@/components/views/resident-contact";
 import { AdminView } from "@/components/admin/admin";
 
@@ -44,6 +45,7 @@ function Router() {
       case "regole-recensioni": return <ReviewRulesView />;
       case "premium": return <PremiumView />;
       case "abbonamento": return <SubscriptionView />;
+      case "crediti": return <CreditiView />;
       case "moderazione": return <ModerationView />;
       case "contatti": return <ContactsView />;
       case "casella-demo": return <MailboxView />;
@@ -56,7 +58,7 @@ function Router() {
       case "domande-residenti": return <ResidentContactPage />;
       case "invito": return segs[1] ? <InviteView token={segs[1]} /> : <NotFoundView />;
       case "scrivi": return segs[1] ? <WriteReviewView expId={segs[1]} /> : <NotFoundView />;
-      case "recensione": return <WriteReviewOpenView presetEntityId={route.params.entity} />;
+      case "recensione": return <WriteReviewOpenView presetEntityId={route.params.entity} prefill={route.params} />;
       case "rettifica": return segs[1] ? <UpdateReviewView reviewId={segs[1]} /> : <NotFoundView />;
       case "verifica-esperienza": return <VerifyExperienceView />;
       case "area-soggetto": return <SubjectAreaView />;

@@ -9,7 +9,7 @@ import { recomputeUtility } from "@/lib/server/utility";
 import { sendMail } from "@/lib/server/mailer";
 import { auditLog, securityLog } from "@/lib/server/audit";
 import { assertSameOrigin, readJson, handleError, fail } from "@/lib/server/http";
-import { grantCredits, creditBalance } from "@/lib/server/credits";
+import { grantCredits, creditBalance, awardPurchasedCredits } from "@/lib/server/credits";
 import { spawn } from "child_process";
 
 type ActionBody = {
@@ -571,6 +571,61 @@ Grazie! Puoi anche guadagnarti il Premium contribuendo con le indagini della com
         });
         return NextResponse.json({ ok: true, status: "cancelled" });
       }
+      case "creditOrder.pay": {
+        // registrazione del bonifico di un ordine di crediti: SOLO il super
+        // amministratore, come per gli abbonamenti (i soldi passano dalle stesse
+        // mani). All'accredito nasce il movimento «purchase» col riferimento.
+        const actor = await requireStaff("admin.entities");
+        if (actor.role !== "superadmin") {
+          return fail("Solo il super amministratore registra i pagamenti dei crediti.", 403);
+        }
+        const order = await db.creditOrder.findUnique({
+          where: { id: p.id },
+          include: { user: { select: { id: true, email: true, isDemo: true, role: true } } },
+        });
+        if (!order) return fail("Ordine non trovato.", 404);
+        if (order.status !== "pending") return fail("Si registra il pagamento di un ordine in attesa.", 409);
+        const paymentRef = String(p.paymentRef || "").trim().slice(0, 160) || null;
+        const creditedAt = new Date();
+        const balance = await awardPurchasedCredits({
+          userId: order.userId,
+          amount: order.credits,
+          orderId: order.id,
+          note: `Acquisto pacchetto ${order.packName} (${order.credits} crediti) — causale ${order.code}`,
+        });
+        await db.creditOrder.update({
+          where: { id: order.id },
+          data: { status: "paid", creditedAt, paymentRef },
+        });
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: "Pagamento crediti registrato",
+          targetType: "creditOrder", targetId: order.id,
+          reason: `pacchetto ${order.packName} · ${order.credits} crediti · causale ${order.code}${paymentRef ? ` · rif. ${paymentRef}` : ""}`,
+          isDemo: order.user.isDemo,
+        });
+        void sendMail(
+          order.user.email,
+          "ZoomZoom — crediti accreditati",
+          `Abbiamo registrato il pagamento del pacchetto ${order.packName}: ${order.credits} ${order.credits === 1 ? "credito è ora disponibile" : "crediti sono ora disponibili"} sul tuo saldo per le domande a chi ci ha vissuto e al proprietario.`,
+          [{ label: "La pagina dei crediti", href: "/#/crediti" }],
+        );
+        return NextResponse.json({ ok: true, status: "paid", credits: balance });
+      }
+      case "creditOrder.cancel": {
+        const actor = await requireStaff("admin.entities");
+        const order = await db.creditOrder.findUnique({ where: { id: p.id } });
+        if (!order) return fail("Ordine non trovato.", 404);
+        if (order.status !== "pending") return fail("L'ordine non è più annullabile in questo stato.", 409);
+        await db.creditOrder.update({ where: { id: order.id }, data: { status: "cancelled" } });
+        await auditLog({
+          actorId: actor.id, actorRole: actor.role,
+          action: "Ordine di crediti annullato dallo staff",
+          targetType: "creditOrder", targetId: order.id,
+          reason: `pacchetto ${order.packName}`,
+        });
+        return NextResponse.json({ ok: true, status: "cancelled" });
+      }
 
       /* ---- contenuti e impostazioni ---- */
       case "contents.update": {
@@ -616,6 +671,13 @@ Grazie! Puoi anche guadagnarti il Premium contribuendo con le indagini della com
         if (Array.isArray(s.premiumPlans)) {
           const { sanitizePlans } = await import("@/lib/server/settings");
           patch.premiumPlans = sanitizePlans(s.premiumPlans);
+        }
+        // pacchetti di crediti per le domande («Chiedi a chi ci ha vissuto»
+        // e «Chiedi al proprietario»)
+        if (typeof s.creditPacksEnabled === "boolean") patch.creditPacksEnabled = s.creditPacksEnabled;
+        if (Array.isArray(s.creditPacks)) {
+          const { sanitizeCreditPacks } = await import("@/lib/server/settings");
+          patch.creditPacks = sanitizeCreditPacks(s.creditPacks);
         }
         // percorso ③ — indagine professionale e bacheca di zona
         if (typeof s.periziaBachecaEnabled === "boolean") patch.periziaBachecaEnabled = s.periziaBachecaEnabled;

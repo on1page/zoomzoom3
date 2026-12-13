@@ -1,12 +1,13 @@
-// POST /api/entity/technical — contributi alla scheda tecnica di un
-// immobile (anno di costruzione, ultimo intervento con tipo).
-//   action=declare  → dichiara un dato mancante o conferma quello esistente
+// POST /api/entity/technical — dati della scheda tecnica di un immobile
+// (anno di costruzione, ultimo intervento con tipo).
+//   action=declare  → SOLO il proprietario dell'immobile (chi ha rivendicato
+//                     la scheda): inserisce o aggiorna i dati tecnici
 //   action=verify   → solo staff (admin.entities): marca «Verificato» con fonte
 // Nessun dato personale nel payload di risposta. Rate limit anti-abuso.
 import { NextResponse } from "next/server";
 import { getCurrentUser, hasPerm } from "@/lib/server/auth";
 import { auditLog } from "@/lib/server/audit";
-import { declareOrConfirmFact, verifyFact } from "@/lib/server/technical";
+import { ownerDeclareFact, verifyFact } from "@/lib/server/technical";
 import { guard, handleError, fail } from "@/lib/server/http";
 
 export const dynamic = "force-dynamic";
@@ -50,8 +51,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, fact: res.fact });
     }
 
-    // dichiarazione / conferma della community
-    const res = await declareOrConfirmFact({
+    // inserimento / aggiornamento da parte del proprietario dell'immobile
+    const res = await ownerDeclareFact({
       userId: user.id,
       entityId,
       kind: String(p.kind || ""),
