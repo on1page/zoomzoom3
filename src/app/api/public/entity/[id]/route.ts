@@ -17,6 +17,7 @@ import { getSettings } from "@/lib/server/settings";
 import { getCurrentUser } from "@/lib/server/auth";
 import { hasPremiumAccess, premiumStateOf } from "@/lib/server/premium";
 import { publicEntity, publicReviewsForEntity, photoMetaForEntity, certifiedIndagineForEntity, entityLinksForEntity } from "@/lib/server/public-data";
+import { statsForEntity } from "@/lib/server/score";
 import { obfuscateReviewText, photoAccessOf, voteSummariesForEntity, myVotesForEntity } from "@/lib/server/review-access";
 import { utilitySummariesForEntity } from "@/lib/server/utility";
 import { publicConsultantForEntity } from "@/lib/server/consultants";
@@ -51,6 +52,37 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     ]);
     const published = reviews.filter(r => r.status === "published");
     const hiddenCount = reviews.length - published.length;
+
+    // contesto della zona per le schede che stanno in una zona del catalogo
+    // (tutte tranne la scheda città stessa): aggregati della SCHEDA ZONA —
+    // media complessiva, numero di indagini e voto per indicatore (servizi,
+    // trasporti, sicurezza, verde, costi). Così la scheda immobile mostra
+    // il contesto della zona senza una seconda richiesta dal client; la
+    // copertura reale dei servizi resta sull'endpoint dedicato zone-context.
+    let zoneStats: {
+      zoneId: string; name: string | null; entityId: string | null;
+      n: number; mean: number | null; sufficient: boolean;
+      crit: Record<string, number | null>;
+    } | null = null;
+    if (ent.zoneId && ent.categoryId !== "zona") {
+      const [zoneRow, zoneEntity] = await Promise.all([
+        db.zone.findUnique({ where: { id: ent.zoneId }, select: { name: true } }),
+        db.entity.findFirst({
+          where: { zoneId: ent.zoneId, categoryId: "zona", status: "published" },
+          select: { id: true },
+        }),
+      ]);
+      const st = zoneEntity ? await statsForEntity(zoneEntity.id, settings.minReviews) : null;
+      zoneStats = {
+        zoneId: ent.zoneId,
+        name: zoneRow?.name ?? null,
+        entityId: zoneEntity?.id ?? null,
+        n: st?.n ?? 0,
+        mean: st?.mean ?? null,
+        sufficient: st?.sufficient ?? false,
+        crit: st?.crit ?? {},
+      };
+    }
 
     const fullAccess = hasPremiumAccess(user, settings);
     const [photoMeta, voteSum, myVotes, photoAccess, utilitySum] = await Promise.all([
@@ -129,6 +161,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       certified,
       // condominio ↔ amministratore: chi amministra e cosa si amministra
       links,
+      // contesto della zona (aggregati della scheda città, vedi sopra)
+      zoneStats,
       reviews: reviewsOut,
       teasers,
       hiddenCount,

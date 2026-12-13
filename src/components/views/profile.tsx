@@ -7,6 +7,7 @@ import { api, fmt1, fmtMonthYear } from "@/lib/client/api";
 import { Alert, Modal, VerifBadge } from "../ui-kit";
 import { navigate } from "@/lib/client/router";
 import { AvatarInput } from "../avatar-input";
+import { OwnReviewActions } from "../own-review-actions";
 
 // opzioni del combo categoria d'appartenenza (stessi slug validati dal server)
 const SUBJECT_OPTIONS = [
@@ -276,7 +277,8 @@ export function ProfileView() {
                   <> · <span className="pill pill-green" title="Punti di utilità nella finestra mobile di 30 giorni">{fmt1(r.utility.points)} punti di utilità</span>{r.utility.confirmed ? " · utilità confermata" : ""}{r.utility.anomalousVotes ? ` · ${r.utility.anomalousVotes} ${r.utility.anomalousVotes === 1 ? "voto escluso" : "voti esclusi"} dai controlli anti-abuso` : ""}</>
                 ) : null}
                 {" "}{r.status === "published"
-                  ? <a className="btn btn-ghost btn-xs" href={`#/rettifica/${r.id}`}>Aggiorna / rettifica</a>
+                  ? <><a className="btn btn-ghost btn-xs" href={`#/rettifica/${r.id}`}>Aggiorna / rettifica</a>{" "}
+                    <OwnReviewActions reviewId={r.id} createdAt={r.createdAt} onDeleted={reload} compact showEdit={false} /></>
                   : <span className="pill pill-red">Nascosta dalla moderazione</span>}
               </li>
             ))}

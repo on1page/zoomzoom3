@@ -16,6 +16,9 @@ import { MapLegend, MapViewport } from "../map";
 import { OMI_URL } from "../zone-sheet";
 import { AdSlot } from "../chrome";
 import { iconSvg } from "../icons";
+import { OwnReviewActions } from "../own-review-actions";
+import { EntityMiniMap } from "../entity-mini-map";
+import { criterionShortLabel, type ZoneCoveragePayload } from "@/lib/map-criteria";
 import { ConsultantCard } from "./consulente";
 
 type ReviewItem = {
@@ -84,6 +87,14 @@ type EntityPayload = {
     administrator: { id: string; name: string; mean: number | null; n: number } | null;
     buildings: { id: string; name: string; mean: number | null; n: number }[];
   };
+  // contesto della zona della scheda (aggregati della scheda città):
+  // media complessiva, numero di indagini e voto per indicatore. Null per
+  // le schede città stesse e per chi non sta in nessuna zona del catalogo.
+  zoneStats?: {
+    zoneId: string; name: string | null; entityId: string | null;
+    n: number; mean: number | null; sufficient: boolean;
+    crit: Record<string, number | null>;
+  } | null;
   reviews: ReviewItem[];
   teasers: ReviewItem[];
   hiddenCount: number;
@@ -223,6 +234,135 @@ function UtilityChips({ r }: { r: ReviewItem }) {
   );
 }
 
+/* ---------- Mappa e contesto della zona (schede immobili) ---------- */
+
+// copertura dei servizi già scaricata in questa sessione per zona: stesso
+// contratto della scheda zona della mappa (cache di sessione per zona),
+// così chi arriva dalla mappa non rifà la richiesta
+const zoneCtxCache = new Map<string, { coverage: Record<string, ZoneCoveragePayload>; imported: boolean }>();
+
+/** L'immobile sulla mappa e, sotto, gli indicatori della zona: la mappa dà
+ *  il contesto visivo, gli indicatori danno quello numerico — qualità
+ *  percepita (voti della community) e copertura reale dei servizi entro
+ *  500 m (OpenStreetMap, dall'endpoint del contesto zona). Null quando la
+ *  scheda non sta in nessuna zona del catalogo. */
+function ZoneContextCard({ ent, zoneStats, isMapped }: {
+  ent: EntityPayload["entity"];
+  zoneStats: NonNullable<EntityPayload["zoneStats"]>;
+  isMapped: boolean;
+}) {
+  const { boot } = useApp();
+  const cached = zoneCtxCache.get(zoneStats.zoneId) ?? null;
+  const [ctx, setCtx] = useState<{ coverage: Record<string, ZoneCoveragePayload>; imported: boolean } | null>(cached);
+  const [ctxLoading, setCtxLoading] = useState(!cached);
+
+  useEffect(() => {
+    let alive = true;
+    const hit = zoneCtxCache.get(zoneStats.zoneId);
+    if (hit) { setCtx(hit); setCtxLoading(false); return; }
+    setCtxLoading(true);
+    void api<{ coverage?: Record<string, ZoneCoveragePayload>; imported?: boolean }>(`/api/public/zone-context?zone=${encodeURIComponent(zoneStats.zoneId)}`).then(res => {
+      if (!alive) return;
+      setCtxLoading(false);
+      if (!res.ok) return; // la copertura resta «dato non disponibile», MAI inventata
+      const val = { coverage: res.coverage ?? {}, imported: !!res.imported };
+      zoneCtxCache.set(zoneStats.zoneId, val);
+      setCtx(val);
+    });
+    return () => { alive = false; };
+  }, [zoneStats.zoneId]);
+
+  if (!boot) return null;
+  const zoneCrit = boot.categories.find(c => c.id === "zona")?.criteria ?? [];
+  const showMap = isMapped && !!ent.geo;
+  if (!showMap && !zoneCrit.length) return null;
+
+  const covSample = ctx ? Object.values(ctx.coverage).find(c => c && c.license !== "—") ?? null : null;
+  const covSourceRow = covSample
+    ? `Copertura dei servizi entro ${covSample.radiusM} m dal centro · ${covSample.source}${covSample.date ? ` · aggiornata ${fmtMonthYear(covSample.date)}` : ""} · ${covSample.license}`
+    : null;
+
+  return (
+    <section className="card mb2 zone-ctx-card">
+      {showMap ? (
+        <>
+          <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>Dov&apos;è e com&apos;è la zona</h2>
+          <EntityMiniMap geo={ent.geo!} label={ent.name} />
+          <p className="small muted" style={{ margin: "6px 0 0" }}>
+            Punto indicativo sull&apos;indirizzo pubblico della scheda. Dalla posizione non si risale ad alcuna informazione sui recensori.
+          </p>
+        </>
+      ) : null}
+      {zoneCrit.length ? (
+        <>
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 6, marginTop: showMap ? 14 : 0 }}>
+            <h3 style={{ margin: 0, fontSize: "1.02rem" }}>
+              La zona{zoneStats.name ? <>: <a href={zoneStats.entityId ? `#/zona/${zoneStats.entityId}` : "#/mappa"}>{zoneStats.name}</a></> : ""}
+            </h3>
+            <span className="pill pill-gray" title="Indagini pubblicate sulla scheda della zona: medie e conteggi, mai dati personali">
+              {zoneStats.n} {zoneStats.n === 1 ? "esperienza" : "esperienze"} nella zona{zoneStats.mean != null ? ` · ${fmt1(zoneStats.mean)}/10` : ""}
+            </span>
+          </div>
+          <ul className="mapx-rows">
+            {zoneCrit.map(c => {
+              const q = zoneStats.crit?.[c.key] ?? null;
+              const cov = ctx?.coverage?.[c.key] ?? null;
+              const covVal = cov?.value ?? null;
+              const noneTxt = ctxLoading && !ctx ? "copertura in arrivo…" : "dato non disponibile";
+              return (
+                <li key={c.key} className="mapx-row">
+                  <span className="mapx-row-lab" title={c.label}>{criterionShortLabel(c.key, c.label)}</span>
+                  {q == null && covVal == null ? (
+                    <span className="mapx-row-none">{noneTxt}</span>
+                  ) : (
+                    <span className="mapx-bars">
+                      <span className="mapx-barcol">
+                        {covVal == null ? (
+                          <span className="mapx-val-none">{noneTxt}</span>
+                        ) : (
+                          <>
+                            <span className="mapx-val-top"><span className="mapx-val-cov">{covVal}%</span>{cov?.isDemo ? <span className="badge-demo">dato dimostrativo</span> : null}</span>
+                            <span className="mapx-bar mapx-bar-cov" role="img"
+                              aria-label={`Copertura ${c.label} entro ${cov!.radiusM} metri: ${covVal} per cento`}>
+                              <span style={{ width: `${covVal}%` }}></span>
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      <span className="mapx-barcol">
+                        {q == null ? (
+                          <span className="mapx-val-none">poche esperienze</span>
+                        ) : (
+                          <>
+                            <span className="mapx-val-top"><span className="mapx-val-qua">{fmt1(q)}<small>/10</small></span></span>
+                            <span className="mapx-bar mapx-bar-qua" role="img"
+                              aria-label={`Qualità percepita ${c.label} nella zona: ${fmt1(q)} su 10`}>
+                              <span style={{ width: `${q * 10}%` }}></span>
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mapx-caption">Copertura dei servizi entro 500 m (blu) · Qualità percepita nella zona (arancio)</p>
+          {ctx && covSourceRow ? <p className="mapx-cov-src">{covSourceRow}</p> : null}
+          {zoneStats.n > 0 && !zoneStats.sufficient ? (
+            <p className="small muted mb0">Voti ancora pochi: le medie della zona sono indicative.</p>
+          ) : null}
+          <div className="row mt1">
+            {zoneStats.entityId ? <a className="btn btn-ghost btn-sm" href={`#/zona/${zoneStats.entityId}`}>Scheda della zona</a> : null}
+            <a className="btn btn-ghost btn-sm" href="#/mappa">Vedi sulla mappa</a>
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 // Identità dell'autore — privacy by default:
 //   - flag OFF: cerchio con l'icona della categoria + etichetta della
 //     categoria + badge «Anonima» (il nickname non è mai arrivato al client);
@@ -267,11 +407,13 @@ function AuthorIdentity({ r }: { r: ReviewItem }) {
   );
 }
 
-function ReviewCard({ r, photos, votes, onReport }: {
+function ReviewCard({ r, photos, votes, onReport, onOwnDeleted }: {
   r: ReviewItem;
   photos: EntityPayload["photos"];
   votes: EntityPayload["votes"];
   onReport?: (id: string) => void;
+  /** ricarica la scheda dopo l'eliminazione di una propria indagine */
+  onOwnDeleted?: () => void;
 }) {
   const { user } = useApp();
   return (
@@ -309,6 +451,9 @@ function ReviewCard({ r, photos, votes, onReport }: {
       <div className="review-foot">
         {r.isDemo ? <DemoChip /> : null}
         <span className="spacer"></span>
+        {r.mine && !r.teaser ? (
+          <OwnReviewActions reviewId={r.id} createdAt={r.createdAt} onDeleted={onOwnDeleted} compact />
+        ) : null}
         {user && onReport ? (
           <button className="btn btn-ghost btn-xs" onClick={() => onReport(r.id)}>Segnala</button>
         ) : null}
@@ -411,6 +556,11 @@ export function EntityView({ id }: { id: string }) {
                 <a className="mapx-omi" href={OMI_URL} target="_blank" rel="noopener noreferrer">Controlla la quotazione OMI ufficiale di questa zona<span aria-hidden="true"> ↗</span></a>
               </p>
             ) : null}
+            {/* mappa dell'immobile + indicatori della zona: il contesto si
+                vede prima delle recensioni, senza dover cambiare pagina */}
+            {data.zoneStats ? (
+              <ZoneContextCard ent={ent} zoneStats={data.zoneStats} isMapped={cat.isMapped} />
+            ) : null}
             {data.consultant ? <ConsultantCard c={data.consultant} entityId={ent.id} /> : null}
             {/* condomini che amministra: il cerchio si chiude — la scheda
                 dell'amministratore raggruppa i condomini dichiarati da chi
@@ -495,7 +645,7 @@ export function EntityView({ id }: { id: string }) {
                 <p className="small muted" style={{ marginTop: 10 }}>Queste sono le tue indagini su questa scheda (sempre visibili a te):</p>
               ) : null}
               {sortedReviews.map(r => (
-                <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} onReport={setReportFor} />
+                <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} onReport={setReportFor} onOwnDeleted={load} />
               ))}
               {!data.reviews.length && !data.teasers.length ? (
                 <p className="small muted">{cat.isPerson ? "Nessuna recensione pubblica al momento." : "Nessuna indagine: quella giusta potrebbe essere la tua."}</p>
@@ -531,12 +681,6 @@ export function EntityView({ id }: { id: string }) {
               <button className="btn btn-ghost btn-block mb1" onClick={() => setDisputeOpen(true)}>Contesta l&apos;associazione</button>
               <p className="small muted mb0">Le indagini si segnalano dal pulsante &quot;Segnala&quot; presente su ciascuna (serve un account). <a href="#/moderazione">Come funziona la moderazione</a>.</p>
             </div>
-            {cat.isMapped && ent.geo ? (
-              <div className="card">
-                <h3 style={{ marginTop: 0 }}>Posizione approssimativa</h3>
-                <p className="small mb0">Punto indicativo sull&apos;indirizzo pubblico della scheda. Dalla posizione non si risale ad alcuna informazione sui recensori.</p>
-              </div>
-            ) : null}
           </aside>
         </div>
       </div>
@@ -647,15 +791,17 @@ export function ZoneView({ entityId }: { entityId: string }) {
   const [filterCat, setFilterCat] = useState("");
   const [sections, setSections] = useState<Array<{ category: { id: string; shortName: string; hexColor: string; icon: string }; rows: Array<{ entityId: string; name: string; zoneId: string | null; isDemo: boolean; n: number; mean: number | null; sufficient: boolean }> }>>([]);
 
+  const loadZ = useCallback(async () => {
+    const res = await api<EntityPayload>(`/api/public/entity/${entityId}`);
+    if (res.ok) setData(res); else setNotFound(true);
+  }, [entityId]);
   useEffect(() => {
     // Reset dello stato per il nuovo id: senza questo, una scheda non
     // trovata restava "Pagina non trovata" anche dopo aver cambiato zona.
     setNotFound(false);
     setData(null);
-    void api<EntityPayload>(`/api/public/entity/${entityId}`).then(res => {
-      if (res.ok) setData(res); else setNotFound(true);
-    });
-  }, [entityId]);
+    void loadZ();
+  }, [entityId, loadZ]);
 
   const zoneId = data?.entity.zoneId;
   useEffect(() => {
@@ -749,7 +895,7 @@ export function ZoneView({ entityId }: { entityId: string }) {
               </>
             ) : (
               <div className="grid">
-                {data.reviews.slice(0, 3).map(r => <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} />)}
+                {data.reviews.slice(0, 3).map(r => <ReviewCard key={r.id} r={r} photos={data.photos} votes={data.votes} onOwnDeleted={loadZ} />)}
               </div>
             )}
             <div className="mt2">

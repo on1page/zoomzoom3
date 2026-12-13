@@ -9,11 +9,13 @@
 //
 // MOBILE (fino a 768 px): mappa a tutto schermo. In alto SOLO la pillola di
 // ricerca (48 px) e il pulsante Filtri (44 px) con il numero di filtri
-// attivi. I filtri (natura dell'esperienza, tipologia, punteggio minimo,
-// numero minimo di indagini, solo verificate) si aprono in un pannello a
-// scorrimento laterale, non restano sulla mappa. La scheda zona sta in
-// basso con i suoi tre stati; legenda piccola e pulsante posizione sopra la
-// scheda; safe area di iPhone rispettate (env(safe-area-inset-*)).
+// attivi. Il pannello dei filtri si apre a scorrimento laterale e inizia
+// con la scelta dell'INDICATORE della zona (Servizi, Sicurezza, Trasporti,
+// Verde, Costi): ricolora mappa, pin, elenco zone e scheda; seguono natura
+// dell'esperienza, tipologia, punteggio minimo, numero minimo di indagini,
+// solo verificate. La scheda zona sta in basso con i suoi tre stati; legenda
+// piccola e pulsante posizione sopra la scheda; safe area di iPhone
+// rispettate (env(safe-area-inset-*)).
 //
 // Accessibilità: elenco zone sincronizzato con la mappa (bottone → volo +
 // scheda), tutto raggiungibile da tastiera, aria-label sui pulsanti con
@@ -28,7 +30,7 @@ import { useApp } from "@/lib/client/store";
 import { PlaceSearch, type Place } from "./place-search";
 import { MapViewport, type MapData, type MapPointFilters, type MapViewportApi } from "./map";
 import { ZoneSheet, sheetVh, type SheetState } from "./zone-sheet";
-import { criterionShortLabel, MAP_SCALE } from "@/lib/map-criteria";
+import { criterionShortLabel, mapQualityColor, MAP_SCALE } from "@/lib/map-criteria";
 
 /** breakpoint del ridisegno: fino a 768 px si usa l'impaginazione mobile */
 function useMaxWidth(px: number): boolean {
@@ -88,6 +90,10 @@ export function MapExplorer() {
     filters.minN != null && filters.minN > 0,
     filters.verifOnly,
   ] as boolean[]).filter(Boolean).length;
+  // nel pulsante mobile «Filtri» conta anche l'indicatore attivo: per chi
+  // cerca dal telefono è un filtro a tutti gli effetti (ricolora mappa,
+  // pin e elenco zone)
+  const mobileFiltersCount = activeFilters + (indicatorKey != null ? 1 : 0);
 
   const pickZone = (id: string, fly: boolean) => {
     setSelectedId(id);
@@ -117,6 +123,11 @@ export function MapExplorer() {
 
   const toggleList = (arr: string[], v: string) => (arr.includes(v) ? arr.filter(x => x !== v) : [...arr, v]);
   const resetFilters = () => setFilters({ minScore: null, minN: null, verifOnly: false, kinds: [], tipos: [] });
+  // dal pannello mobile «Filtri» si azzera tutto: anche l'indicatore attivo
+  const resetFiltersMobile = () => {
+    resetFilters();
+    setIndicatorKey(null);
+  };
 
   if (!boot) return null;
 
@@ -142,6 +153,28 @@ export function MapExplorer() {
       ))}
     </div>
   );
+
+  // selezione dell'indicatore per il pannello filtri MOBILE (Servizi,
+  // Sicurezza, Trasporti, Verde, Costi): su desktop la stessa scelta sta
+  // nella sezione «Colora la mappa per» della colonna sinistra
+  const indicatorPanel = criteriaList.length ? (
+    <fieldset className="mapx-fgroup">
+      <legend>Indicatore della zona</legend>
+      <div className="mapx-fopts" role="group" aria-label="Indicatore della zona: ricolora mappa, pin ed elenco">
+        <button type="button" className={`mapx-chip${indicatorKey == null ? " on" : ""}`}
+          aria-pressed={indicatorKey == null}
+          title="Reputazione complessiva: media di tutte le indagini del territorio"
+          onClick={() => setIndicatorKey(null)}>Tutti</button>
+        {criteriaList.map(c => (
+          <button type="button" key={c.key} className={`mapx-chip${indicatorKey === c.key ? " on" : ""}`}
+            aria-pressed={indicatorKey === c.key} title={c.label}
+            onClick={() => setIndicatorKey(indicatorKey === c.key ? null : c.key)}>
+            {criterionShortLabel(c.key, c.label)}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  ) : null;
 
   const filtersBody = (
     <>
@@ -195,26 +228,44 @@ export function MapExplorer() {
           onClick={() => setFilters(f => ({ ...f, verifOnly: !f.verifOnly }))}>Solo verificate</button>
       </div>
       {activeFilters ? (
-        <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>Azzera filtri ({activeFilters})</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={isMobile ? resetFiltersMobile : resetFilters}>Azzera filtri ({isMobile ? mobileFiltersCount : activeFilters})</button>
       ) : null}
     </>
   );
+
+  // valore mostrato per una zona dell'elenco: la media complessiva oppure,
+  // con un indicatore attivo, il voto di quell'indicatore (niente dati →
+  // «n.d.», mai il valore complessivo spacciato per indicatore)
+  const zoneRowValue = (z: (typeof zoneList)[number]): number | null =>
+    indicatorKey == null
+      ? z.place!.mean
+      : ((z.place!.criteria?.[indicatorKey] as [number, number] | undefined)?.[0] ?? null);
+  const zList = indicatorKey == null
+    ? zoneList
+    : [...zoneList].sort((a, b) => (zoneRowValue(b) ?? -1) - (zoneRowValue(a) ?? -1));
 
   const zoneListBody = (
     <div className="mapx-fgroup">
       <h3 className="mapx-flab">Elenco zone</h3>
       <ul className="mapx-zlist">
-        {zoneList.map(z => (
-          <li key={z.id}>
-            <button type="button" onClick={() => { pickZone(z.id, true); if (isMobile) closeFilters(); }}
-              aria-label={`Apri la scheda della zona ${z.name}: voto ${fmt1(z.place!.mean)} su 10`}>
-              <span className="mapx-zlist-name">{z.name}</span>
-              <span className="mapx-zlist-score" style={{ background: MAP_SCALE.high }} aria-hidden="true">
-                {fmt1(z.place!.mean)}
-              </span>
-            </button>
-          </li>
-        ))}
+        {zList.map(z => {
+          const v = zoneRowValue(z);
+          const color = v == null ? MAP_SCALE.few : mapQualityColor(v);
+          const ink = color === MAP_SCALE.high || color === MAP_SCALE.low ? "#fff" : "#14212E";
+          return (
+            <li key={z.id}>
+              <button type="button" onClick={() => { pickZone(z.id, true); if (isMobile) closeFilters(); }}
+                aria-label={v == null
+                  ? `Apri la scheda della zona ${z.name}: voto ${indicatorKey == null ? "non pubblicato" : "di questo indicatore non disponibile"}`
+                  : `Apri la scheda della zona ${z.name}: voto ${fmt1(v)} su 10`}>
+                <span className="mapx-zlist-name">{z.name}</span>
+                <span className="mapx-zlist-score" style={{ background: color, color: ink }} aria-hidden="true">
+                  {v == null ? "n.d." : fmt1(v)}
+                </span>
+              </button>
+            </li>
+          );
+        })}
         {!zoneList.length ? <li className="small muted">Nessuna zona con aggregati pubblicati: scrivi la prima indagine.</li> : null}
       </ul>
       <p className="mapx-note">Dalla mappa non si risale a chi ha contribuito a un&apos;indagine né a quando: solo aggregati con soglia e soppressione. Le persone fisiche non compaiono mai tra i punti.</p>
@@ -281,7 +332,7 @@ export function MapExplorer() {
               onClick={() => setFiltersOpen(o => !o)}>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h6" /><circle cx="17.5" cy="16" r="2.5" /><circle cx="19" cy="8" r="2" /></svg>
               <span>Filtri</span>
-              {activeFilters ? <span className="mapx-filters-n" aria-label={`${activeFilters} filtri attivi`}>{activeFilters}</span> : null}
+              {mobileFiltersCount ? <span className="mapx-filters-n" aria-label={`${mobileFiltersCount} filtri attivi`}>{mobileFiltersCount}</span> : null}
             </button>
           </div>
         ) : null}
@@ -298,6 +349,9 @@ export function MapExplorer() {
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19" /></svg>
                 </button>
               </header>
+              {/* l'indicatore della zona viene prima dei filtri dei punti:
+                  è la domanda che il telefono fa per primo — com'è la zona? */}
+              {indicatorPanel}
               {filtersBody}
               {zoneListBody}
             </aside>

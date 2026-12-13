@@ -82,7 +82,7 @@ const CRIT_SHORT: Record<string, string> = {
   servizi: "Servizi",
   trasporti: "Trasporti",
   sicurezza: "Sicurezza",
-  verde: "Verde e aria",
+  verde: "Verde",
   costi: "Costi",
 };
 
