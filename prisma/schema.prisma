@@ -1,5 +1,5 @@
 // ZoomZoom — schema del database (Prisma + SQLite)
-// Nota: SQLite non supporta array o enum nativi: i valori enumerati sono
+//  Nota: SQLite non supporta array o enum nativi: i valori enumerati sono
 // validati a livello applicativo (src/lib/validation.ts) e i JSON sono serializzati.
 
 generator client {
